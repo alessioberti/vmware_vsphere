@@ -1,0 +1,188 @@
+---
+# roles/vmware_tag_gate/tasks/set_tag.yml
+# Imposta tag su una VM
+
+- name: "[Tag Gate] Validate vCenter credentials"
+  ansible.builtin.assert:
+    that:
+      - vcenter_hostname is defined
+      - vcenter_username is defined
+      - vcenter_password is defined
+    fail_msg: |
+      vCenter credentials non configurate.
+      Richieste: vcenter_hostname, vcenter_username, vcenter_password
+  run_once: true
+  delegate_to: localhost
+
+- name: "[Tag Gate] Validate set parameters"
+  ansible.builtin.assert:
+    that:
+      - tag_gate_set_value is defined
+    fail_msg: |
+      tag_gate_set_value deve essere definito quando action=set
+      Esempio: tag_gate_set_value: "1"
+  run_once: true
+  delegate_to: localhost
+
+- name: "[Tag Gate] Get VM information"
+  vmware.vmware.vm_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    name: "{{ tag_gate_vm_name }}"
+    datacenter: "{{ tag_gate_datacenter }}"
+  register: _vm_info
+  delegate_to: localhost
+  failed_when:
+    - _vm_info.virtual_machines | length == 0
+
+- name: "[Tag Gate] Set VM MoID"
+  ansible.builtin.set_fact:
+    _vm_moid: "{{ _vm_info.virtual_machines[0].moid }}"
+
+- name: "[Tag Gate] Get current tags for VM"
+  vmware.vmware.tag_association_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    object_type: VirtualMachine
+    object_id: "{{ _vm_moid }}"
+  register: _current_tags
+  delegate_to: localhost
+
+- name: "[Tag Gate] Find current tag in category {{ tag_gate_category }}"
+  ansible.builtin.set_fact:
+    _current_tag_in_category: >-
+      {{ _current_tags.tag_info
+         | selectattr('category_name', 'equalto', tag_gate_category)
+         | map(attribute='tag_name')
+         | list
+         | first
+         | default('') }}
+
+- name: "[Tag Gate] Debug - Current state"
+  ansible.builtin.debug:
+    msg:
+      - "VM: {{ tag_gate_vm_name }}"
+      - "Current tag {{ tag_gate_category }}: {{ _current_tag_in_category if _current_tag_in_category else 'NOT SET' }}"
+      - "Target value: {{ tag_gate_set_value }}"
+  when: tag_gate_debug | default(false)
+
+- name: "[Tag Gate] Check if tag already set correctly"
+  ansible.builtin.set_fact:
+    _tag_already_correct: "{{ _current_tag_in_category == tag_gate_set_value }}"
+
+- name: "[Tag Gate] Skip if already set"
+  ansible.builtin.debug:
+    msg: "✓ Tag {{ tag_gate_category }} already set to {{ tag_gate_set_value }} - no change needed"
+  when: _tag_already_correct | bool
+
+- name: "[Tag Gate] Set tag {{ tag_gate_category }} = {{ tag_gate_set_value }}"
+  block:
+    - name: "[Tag Gate] Get tag ID for {{ tag_gate_set_value }}"
+      vmware.vmware.tag_info:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+      register: _all_tags
+      delegate_to: localhost
+
+    - name: "[Tag Gate] Find target tag ID"
+      ansible.builtin.set_fact:
+        _target_tag_id: >-
+          {{ _all_tags.tag_info
+             | selectattr('category_name', 'equalto', tag_gate_category)
+             | selectattr('tag_name', 'equalto', tag_gate_set_value)
+             | map(attribute='tag_id')
+             | list
+             | first
+             | default('') }}
+
+    - name: "[Tag Gate] Validate tag exists in vCenter"
+      ansible.builtin.assert:
+        that:
+          - _target_tag_id | length > 0
+        fail_msg: |
+          ╔════════════════════════════════════════════════════════════════╗
+          ║  ⛔ TAG NOT FOUND IN VCENTER                                   ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║  Category: {{ tag_gate_category }}
+          ║  Tag: {{ tag_gate_set_value }}
+          ║
+          ║  Il tag richiesto non esiste in vCenter.
+          ║
+          ║  ACTION REQUIRED:
+          ║  1. Verifica che la category "{{ tag_gate_category }}" esista
+          ║  2. Verifica che il tag "{{ tag_gate_set_value }}" esista nella category
+          ║  3. Se necessario, crea il tag in vCenter
+          ║
+          ║  Available tags in category {{ tag_gate_category }}:
+          ║  {{ _all_tags.tag_info | selectattr('category_name', 'equalto', tag_gate_category) | map(attribute='tag_name') | list }}
+          ╚════════════════════════════════════════════════════════════════╝
+
+    - name: "[Tag Gate] Remove old tag from category {{ tag_gate_category }} (if exists)"
+      vmware.vmware.tag_association:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        tag_name: "{{ _current_tag_in_category }}"
+        category_name: "{{ tag_gate_category }}"
+        object_type: VirtualMachine
+        object_id: "{{ _vm_moid }}"
+        state: absent
+      delegate_to: localhost
+      when: _current_tag_in_category | length > 0
+
+    - name: "[Tag Gate] Assign new tag {{ tag_gate_set_value }}"
+      vmware.vmware.tag_association:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        tag_name: "{{ tag_gate_set_value }}"
+        category_name: "{{ tag_gate_category }}"
+        object_type: VirtualMachine
+        object_id: "{{ _vm_moid }}"
+        state: present
+      delegate_to: localhost
+      register: _tag_set_result
+
+    - name: "[Tag Gate] Success message"
+      ansible.builtin.debug:
+        msg:
+          - "✓ Tag set successfully"
+          - "VM: {{ tag_gate_vm_name }}"
+          - "Category: {{ tag_gate_category }}"
+          - "Previous value: {{ _current_tag_in_category if _current_tag_in_category else 'NOT SET' }}"
+          - "New value: {{ tag_gate_set_value }}"
+          - "Timestamp: {{ ansible_date_time.iso8601 }}"
+          - "Operator: {{ tower_user_name | default(ansible_user_id) }}"
+
+    - name: "[Tag Gate] Set result fact"
+      ansible.builtin.set_fact:
+        tag_gate_set_success: true
+        tag_gate_previous_value: "{{ _current_tag_in_category }}"
+        tag_gate_new_value: "{{ tag_gate_set_value }}"
+
+  when: not (_tag_already_correct | bool)
+
+  rescue:
+    - name: "[Tag Gate] Set failure fact"
+      ansible.builtin.set_fact:
+        tag_gate_set_success: false
+
+    - name: "[Tag Gate] Log failure"
+      ansible.builtin.debug:
+        msg:
+          - "❌ Tag set FAILED"
+          - "VM: {{ tag_gate_vm_name }}"
+          - "Target: {{ tag_gate_category }}={{ tag_gate_set_value }}"
+          - "Error: {{ ansible_failed_result.msg | default('Unknown error') }}"
+
+    - name: "[Tag Gate] Re-raise failure"
+      ansible.builtin.fail:
+        msg: "Failed to set tag - see error above"

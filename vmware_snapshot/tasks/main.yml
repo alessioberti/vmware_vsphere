@@ -1,0 +1,54 @@
+---
+# roles/vmware_snapshot/tasks/main.yml
+# Role per gestione snapshot VMware
+#
+# Actions supportate:
+#   - create: Crea snapshot (hot o cold)
+#   - remove: Rimuove snapshot specifico
+#   - remove_all: Rimuove tutti gli snapshot
+#   - list: Mostra tutti gli snapshot della VM
+#
+# Prerequisiti:
+#   - vmware.vmware collection installata
+#   - vCenter credential configurato
+
+- name: "[Snapshot] Validate action parameter"
+  ansible.builtin.assert:
+    that:
+      - snapshot_action is defined
+      - snapshot_action in ['create', 'remove', 'remove_all', 'list']
+    fail_msg: |
+      snapshot_action deve essere definito e avere uno dei seguenti valori:
+        - create: Crea snapshot
+        - remove: Rimuove snapshot specifico
+        - remove_all: Rimuove tutti gli snapshot
+        - list: Lista snapshot esistenti
+    success_msg: "Action: {{ snapshot_action }}"
+  run_once: true
+  delegate_to: localhost
+  tags:
+    - always
+
+- name: "[Snapshot] Include create tasks"
+  ansible.builtin.include_tasks: create_snapshot.yml
+  when: snapshot_action == 'create'
+  tags:
+    - snapshot_create
+
+- name: "[Snapshot] Include remove tasks"
+  ansible.builtin.include_tasks: remove_snapshot.yml
+  when: snapshot_action == 'remove'
+  tags:
+    - snapshot_remove
+
+- name: "[Snapshot] Include remove_all tasks"
+  ansible.builtin.include_tasks: remove_all_snapshots.yml
+  when: snapshot_action == 'remove_all'
+  tags:
+    - snapshot_remove_all
+
+- name: "[Snapshot] Include list tasks"
+  ansible.builtin.include_tasks: list_snapshots.yml
+  when: snapshot_action == 'list'
+  tags:
+    - snapshot_list

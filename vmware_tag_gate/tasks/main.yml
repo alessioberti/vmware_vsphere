@@ -1,0 +1,46 @@
+---
+# roles/vmware_tag_gate/tasks/main.yml
+# Role per gestione tag VMware come gate di sicurezza
+#
+# Actions supportate:
+#   - check: Verifica che tag abbia valore specifico
+#   - set: Imposta tag a valore specifico
+#   - list: Mostra tutti i tag della VM
+#
+# Prerequisiti:
+#   - vmware.vmware collection installata
+#   - vCenter credential configurato
+
+- name: "[Tag Gate] Validate action parameter"
+  ansible.builtin.assert:
+    that:
+      - tag_gate_action is defined
+      - tag_gate_action in ['check', 'set', 'list']
+    fail_msg: |
+      tag_gate_action deve essere definito e avere uno dei seguenti valori:
+        - check: Verifica tag
+        - set: Imposta tag
+        - list: Lista tag
+    success_msg: "Action: {{ tag_gate_action }}"
+  run_once: true
+  delegate_to: localhost
+  tags:
+    - always
+
+- name: "[Tag Gate] Include check tasks"
+  ansible.builtin.include_tasks: check_tag.yml
+  when: tag_gate_action == 'check'
+  tags:
+    - tag_gate_check
+
+- name: "[Tag Gate] Include set tasks"
+  ansible.builtin.include_tasks: set_tag.yml
+  when: tag_gate_action == 'set'
+  tags:
+    - tag_gate_set
+
+- name: "[Tag Gate] Include list tasks"
+  ansible.builtin.include_tasks: list_tags.yml
+  when: tag_gate_action == 'list'
+  tags:
+    - tag_gate_list

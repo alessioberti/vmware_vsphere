@@ -1,0 +1,81 @@
+---
+# roles/vmware_snapshot/tasks/remove_all_snapshots.yml
+# Rimuove TUTTI gli snapshot da una VM
+
+- name: "[Snapshot] Validate vCenter credentials"
+  ansible.builtin.assert:
+    that:
+      - vcenter_hostname is defined
+      - vcenter_username is defined
+      - vcenter_password is defined
+    fail_msg: |
+      vCenter credentials non configurate.
+      Richieste: vcenter_hostname, vcenter_username, vcenter_password
+  run_once: true
+  delegate_to: localhost
+
+- name: "[Snapshot] WARNING - Removing ALL snapshots"
+  ansible.builtin.debug:
+    msg:
+      - "⚠️  WARNING: Removing ALL snapshots from {{ snapshot_vm_name }}"
+      - "This action cannot be undone!"
+
+- name: "[Snapshot] Get current snapshots list"
+  vmware.vmware.vm_snapshot_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ snapshot_datacenter }}"
+    name: "{{ snapshot_vm_name }}"
+  delegate_to: localhost
+  register: _snapshot_info
+
+- name: "[Snapshot] Debug - Current snapshots header"
+  ansible.builtin.debug:
+    msg: "Current snapshots: {{ _snapshot_info.snapshot_info | length }}"
+  when:
+    - snapshot_debug | default(false)
+    - _snapshot_info.snapshot_info | length > 0
+
+- name: "[Snapshot] Debug - List each snapshot"
+  ansible.builtin.debug:
+    msg: "  - {{ item.name }} ({{ item.create_time }})"
+  loop: "{{ _snapshot_info.snapshot_info }}"
+  when:
+    - snapshot_debug | default(false)
+    - _snapshot_info.snapshot_info | length > 0
+
+- name: "[Snapshot] Skip if no snapshots"
+  ansible.builtin.debug:
+    msg: "No snapshots to remove on {{ snapshot_vm_name }}"
+  when: _snapshot_info.snapshot_info | length == 0
+
+- name: "[Snapshot] Remove all snapshots"
+  vmware.vmware.vm_snapshot:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ snapshot_datacenter }}"
+    folder: "{{ snapshot_folder | default(omit) }}"
+    name: "{{ snapshot_vm_name }}"
+    state: absent
+    remove_all: true
+  delegate_to: localhost
+  register: _remove_all_result
+  when: _snapshot_info.snapshot_info | length > 0
+
+- name: "[Snapshot] Success - All snapshots removed"
+  ansible.builtin.debug:
+    msg:
+      - "✓ All snapshots removed successfully"
+      - "VM: {{ snapshot_vm_name }}"
+      - "Snapshots removed: {{ _snapshot_info.snapshot_info | length }}"
+      - "Timestamp: {{ ansible_date_time.iso8601 }}"
+  when: _snapshot_info.snapshot_info | length > 0
+
+- name: "[Snapshot] Set removal result facts"
+  ansible.builtin.set_fact:
+    snapshot_all_removed: true
+    snapshot_count_removed: "{{ _snapshot_info.snapshot_info | length }}"

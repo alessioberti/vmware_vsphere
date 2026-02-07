@@ -1,0 +1,83 @@
+---
+# roles/vmware_tag_gate/tasks/list_tags.yml
+# Lista tutti i tag assegnati a una VM (utility per debug)
+
+- name: "[Tag Gate] Validate vCenter credentials"
+  ansible.builtin.assert:
+    that:
+      - vcenter_hostname is defined
+      - vcenter_username is defined
+      - vcenter_password is defined
+    fail_msg: |
+      vCenter credentials non configurate.
+      Richieste: vcenter_hostname, vcenter_username, vcenter_password
+  run_once: true
+  delegate_to: localhost
+
+- name: "[Tag Gate] Get VM information"
+  vmware.vmware.vm_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    name: "{{ tag_gate_vm_name }}"
+    datacenter: "{{ tag_gate_datacenter }}"
+  register: _vm_info
+  delegate_to: localhost
+  failed_when:
+    - _vm_info.virtual_machines | length == 0
+
+- name: "[Tag Gate] Set VM MoID"
+  ansible.builtin.set_fact:
+    _vm_moid: "{{ _vm_info.virtual_machines[0].moid }}"
+
+- name: "[Tag Gate] Get all tags for VM"
+  vmware.vmware.tag_association_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    object_type: VirtualMachine
+    object_id: "{{ _vm_moid }}"
+  register: _vm_all_tags
+  delegate_to: localhost
+
+- name: "[Tag Gate] Display tags for {{ tag_gate_vm_name }}"
+  ansible.builtin.debug:
+    msg: "{{ lookup('template', 'tag_report.j2') }}"
+  vars:
+    _tag_report_lines:
+      - "╔════════════════════════════════════════════════════════════════╗"
+      - "║  VM TAGS REPORT                                                ║"
+      - "╠════════════════════════════════════════════════════════════════╣"
+      - "║  VM Name: {{ tag_gate_vm_name }}"
+      - "║  MoID: {{ _vm_moid }}"
+      - "║  Datacenter: {{ tag_gate_datacenter }}"
+      - "║"
+      - "║  Tags Assigned: {{ _vm_all_tags.tag_info | length }}"
+  when: _vm_all_tags.tag_info | length > 0
+
+- name: "[Tag Gate] Display tags list"
+  ansible.builtin.debug:
+    msg: "║  - {{ item.category_name }}: {{ item.tag_name }}"
+  loop: "{{ _vm_all_tags.tag_info }}"
+  when: _vm_all_tags.tag_info | length > 0
+
+- name: "[Tag Gate] Display no tags message"
+  ansible.builtin.debug:
+    msg:
+      - "╔════════════════════════════════════════════════════════════════╗"
+      - "║  VM TAGS REPORT                                                ║"
+      - "╠════════════════════════════════════════════════════════════════╣"
+      - "║  VM Name: {{ tag_gate_vm_name }}"
+      - "║  MoID: {{ _vm_moid }}"
+      - "║  Datacenter: {{ tag_gate_datacenter }}"
+      - "║"
+      - "║  (No tags assigned)"
+      - "╚════════════════════════════════════════════════════════════════╝"
+  when: _vm_all_tags.tag_info | length == 0
+
+- name: "[Tag Gate] Set tags list fact"
+  ansible.builtin.set_fact:
+    tag_gate_all_tags: "{{ _vm_all_tags.tag_info }}"
+    tag_gate_tags_by_category: "{{ _vm_all_tags.tag_info | groupby('category_name') | items2dict }}"

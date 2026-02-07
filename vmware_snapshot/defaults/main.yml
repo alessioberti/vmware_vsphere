@@ -1,0 +1,146 @@
+---
+# roles/vmware_snapshot/defaults/main.yml
+# Variabili di default per vmware_snapshot role
+
+# =============================================================================
+# ACTION RICHIESTA (obbligatorio)
+# =============================================================================
+# Action da eseguire:
+#   - create: Crea snapshot (hot o cold)
+#   - remove: Rimuove snapshot specifico
+#   - remove_all: Rimuove tutti gli snapshot
+#   - list: Mostra tutti gli snapshot
+#
+# snapshot_action: create  # Definire in playbook vars
+
+# =============================================================================
+# VM IDENTIFICATION
+# =============================================================================
+# Nome VM in vCenter
+# Popolato automaticamente dal dynamic inventory come {{ guest_name }}
+# snapshot_vm_name: "{{ guest_name }}"  # Definire in playbook/inventory
+
+# Datacenter vCenter
+# Popolato automaticamente dal dynamic inventory
+# snapshot_datacenter: "{{ datacenter | default('DC-Torino') }}"
+
+# Folder VM (opzionale)
+# snapshot_folder: "/{{ datacenter }}/vm/"
+
+# =============================================================================
+# SNAPSHOT MODE
+# =============================================================================
+# Modalità snapshot:
+#   - hot: VM resta accesa durante snapshot (raccomandato per 95% dei casi)
+#   - cold: VM viene spenta, snapshot creato, VM riavviata (per operazioni critiche)
+snapshot_mode: hot
+
+# =============================================================================
+# HOT SNAPSHOT OPTIONS
+# =============================================================================
+# Quiesce filesystem usando VMware Tools (raccomandato)
+# Fa flush di cache e sync prima dello snapshot
+snapshot_quiesce: true
+
+# Include memoria RAM nello snapshot
+# Pro: Snapshot di stato completo VM
+# Contro: Più lento, più grande, recovery più lento
+# Raccomandazione: false per la maggior parte dei casi
+snapshot_memory: false
+
+# =============================================================================
+# COLD SNAPSHOT OPTIONS
+# =============================================================================
+# Timeout in secondi per shutdown graceful VM
+snapshot_cold_shutdown_timeout: 300  # 5 minuti
+
+# Tempo di attesa in secondi dopo boot per VMware Tools
+snapshot_cold_boot_wait: 120  # 2 minuti
+
+# Verifica che VMware Tools sia running dopo boot
+snapshot_cold_verify_tools: true
+
+# =============================================================================
+# SNAPSHOT NAMING
+# =============================================================================
+# Nome snapshot (auto-generato se non specificato)
+# Default: AWX-<job_id>-<timestamp>
+# snapshot_name: "AWX-{{ tower_job_id }}-{{ ansible_date_time.epoch }}"
+
+# Descrizione snapshot (auto-generata se non specificata)
+# snapshot_description: "Pre-change snapshot - {{ tower_job_template_name }}"
+
+# =============================================================================
+# VCENTER CREDENTIALS
+# =============================================================================
+# Queste variabili vengono iniettate da AWX vCenter Credential
+# NON definirle manualmente qui
+#
+# vcenter_hostname: vcenter.iren.local
+# vcenter_username: svc-ansible@vsphere.local
+# vcenter_password: ***
+# vcenter_validate_certs: false
+
+# =============================================================================
+# BEHAVIOR OPTIONS
+# =============================================================================
+# Debug mode - mostra informazioni dettagliate
+snapshot_debug: false
+
+# =============================================================================
+# ESEMPI DI UTILIZZO
+# =============================================================================
+
+# Esempio 1: Create hot snapshot (default - raccomandato)
+# ---
+# - name: Create snapshot before patching
+#   include_role:
+#     name: vmware_snapshot
+#   vars:
+#     snapshot_action: create
+#     snapshot_vm_name: "{{ guest_name }}"
+#     snapshot_datacenter: "{{ datacenter }}"
+#     # snapshot_mode: hot è il default
+
+# Esempio 2: Create cold snapshot (kernel upgrade, disk resize)
+# ---
+# - name: Create cold snapshot before kernel upgrade
+#   include_role:
+#     name: vmware_snapshot
+#   vars:
+#     snapshot_action: create
+#     snapshot_vm_name: "{{ guest_name }}"
+#     snapshot_datacenter: "{{ datacenter }}"
+#     snapshot_mode: cold
+#     snapshot_name: "Pre-Kernel-Upgrade"
+
+# Esempio 3: Remove specific snapshot
+# ---
+# - name: Remove snapshot after successful changes
+#   include_role:
+#     name: vmware_snapshot
+#   vars:
+#     snapshot_action: remove
+#     snapshot_vm_name: "{{ guest_name }}"
+#     snapshot_datacenter: "{{ datacenter }}"
+#     snapshot_name: "AWX-12345-1234567890"
+
+# Esempio 4: Remove all snapshots (cleanup)
+# ---
+# - name: Cleanup all old snapshots
+#   include_role:
+#     name: vmware_snapshot
+#   vars:
+#     snapshot_action: remove_all
+#     snapshot_vm_name: "{{ guest_name }}"
+#     snapshot_datacenter: "{{ datacenter }}"
+
+# Esempio 5: List snapshots (debug)
+# ---
+# - name: Show current snapshots
+#   include_role:
+#     name: vmware_snapshot
+#   vars:
+#     snapshot_action: list
+#     snapshot_vm_name: "{{ guest_name }}"
+#     snapshot_datacenter: "{{ datacenter }}"

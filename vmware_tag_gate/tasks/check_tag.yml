@@ -1,0 +1,136 @@
+---
+# roles/vmware_tag_gate/tasks/check_tag.yml
+# Verifica che il tag specificato abbia il valore atteso
+
+- name: "[Tag Gate] Validate vCenter credentials"
+  ansible.builtin.assert:
+    that:
+      - vcenter_hostname is defined
+      - vcenter_username is defined
+      - vcenter_password is defined
+    fail_msg: |
+      vCenter credentials non configurate.
+      Richieste: vcenter_hostname, vcenter_username, vcenter_password
+  run_once: true
+  delegate_to: localhost
+
+- name: "[Tag Gate] Get VM information"
+  vmware.vmware.vm_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    name: "{{ tag_gate_vm_name }}"
+    datacenter: "{{ tag_gate_datacenter }}"
+  register: _vm_info
+  delegate_to: localhost
+  failed_when:
+    - _vm_info.virtual_machines | length == 0
+  tags:
+    - tag_gate_check
+
+- name: "[Tag Gate] Set VM MoID"
+  ansible.builtin.set_fact:
+    _vm_moid: "{{ _vm_info.virtual_machines[0].moid }}"
+  tags:
+    - tag_gate_check
+
+- name: "[Tag Gate] Get tags for VM {{ tag_gate_vm_name }}"
+  vmware.vmware.tag_association_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    object_type: VirtualMachine
+    object_id: "{{ _vm_moid }}"
+  register: _vm_tags
+  delegate_to: localhost
+  tags:
+    - tag_gate_check
+
+- name: "[Tag Gate] Debug - Show all tags (if debug enabled)"
+  ansible.builtin.debug:
+    msg:
+      - "VM: {{ tag_gate_vm_name }}"
+      - "MoID: {{ _vm_moid }}"
+      - "All tags: {{ _vm_tags.tag_info | map(attribute='tag_name') | list }}"
+  when: tag_gate_debug | default(false)
+  tags:
+    - tag_gate_check
+
+- name: "[Tag Gate] Find tag in category {{ tag_gate_category }}"
+  ansible.builtin.set_fact:
+    _found_tag: >-
+      {{ _vm_tags.tag_info
+         | selectattr('category_name', 'equalto', tag_gate_category)
+         | map(attribute='tag_name')
+         | list
+         | first
+         | default('') }}
+  tags:
+    - tag_gate_check
+
+- name: "[Tag Gate] Verify gate condition"
+  block:
+    - name: "[Tag Gate] Assert tag value matches expected"
+      ansible.builtin.assert:
+        that:
+          - _found_tag | length > 0
+          - _found_tag == tag_gate_expected_value
+        fail_msg: |
+          ╔════════════════════════════════════════════════════════════════╗
+          ║  ⛔ MAINTENANCE GATE BLOCKED                                   ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║  VM: {{ tag_gate_vm_name }}
+          ║  Datacenter: {{ tag_gate_datacenter }}
+          ║
+          ║  Tag Category: {{ tag_gate_category }}
+          ║  Expected Value: {{ tag_gate_expected_value }}
+          ║  Current Value: {{ _found_tag if _found_tag else 'NOT SET' }}
+          ║
+          ║  ❌ Gate condition NOT met
+          ║
+          ║  ACTION REQUIRED:
+          ║  1. Open vCenter: {{ vcenter_hostname }}
+          ║  2. Navigate to VM: {{ tag_gate_vm_name }}
+          ║  3. Assign tag "{{ tag_gate_expected_value }}" from category "{{ tag_gate_category }}"
+          ║  4. Re-launch this workflow/playbook
+          ║
+          ║  This safety mechanism prevents unintended changes to systems
+          ║  not explicitly marked for maintenance.
+          ║
+          ║  For emergency bypass, contact your supervisor or consult
+          ║  the runbook for emergency procedures.
+          ╚════════════════════════════════════════════════════════════════╝
+        success_msg: |
+          ✓ Gate PASSED - VM {{ tag_gate_vm_name }} has tag {{ tag_gate_category }}={{ _found_tag }}
+      tags:
+        - tag_gate_check
+
+    - name: "[Tag Gate] Set gate check result"
+      ansible.builtin.set_fact:
+        tag_gate_check_passed: true
+        tag_gate_current_value: "{{ _found_tag }}"
+      tags:
+        - tag_gate_check
+
+  rescue:
+    - name: "[Tag Gate] Set gate check failed"
+      ansible.builtin.set_fact:
+        tag_gate_check_passed: false
+        tag_gate_current_value: "{{ _found_tag }}"
+
+    - name: "[Tag Gate] Log gate failure for audit"
+      ansible.builtin.debug:
+        msg:
+          - "GATE CHECK FAILED"
+          - "VM: {{ tag_gate_vm_name }}"
+          - "Expected: {{ tag_gate_category }}={{ tag_gate_expected_value }}"
+          - "Current: {{ tag_gate_category }}={{ _found_tag if _found_tag else 'NOT SET' }}"
+          - "Timestamp: {{ ansible_date_time.iso8601 }}"
+          - "AWX Job: {{ tower_job_id | default('N/A') }}"
+          - "Operator: {{ tower_user_name | default('N/A') }}"
+
+    - name: "[Tag Gate] Re-raise failure"
+      ansible.builtin.fail:
+        msg: "Gate check failed - see error above"

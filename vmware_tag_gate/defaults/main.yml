@@ -1,0 +1,92 @@
+---
+# roles/vmware_tag_gate/defaults/main.yml
+# Variabili di default per vmware_tag_gate role
+
+# =============================================================================
+# ACTION RICHIESTA (obbligatorio)
+# =============================================================================
+# Action da eseguire:
+#   - check: Verifica che tag abbia valore specifico
+#   - set: Imposta tag a valore specifico
+#   - list: Mostra tutti i tag della VM
+#
+# tag_gate_action: check  # Definire in playbook vars
+
+# =============================================================================
+# VM IDENTIFICATION
+# =============================================================================
+# Nome VM in vCenter
+# Popolato automaticamente dal dynamic inventory come {{ guest_name }}
+# tag_gate_vm_name: "{{ guest_name }}"  # Definire in playbook/inventory
+
+# Datacenter vCenter
+# Popolato automaticamente dal dynamic inventory
+# tag_gate_datacenter: "{{ datacenter | default('DC-Torino') }}"
+
+# =============================================================================
+# TAG CONFIGURATION
+# =============================================================================
+# Category del tag da verificare/impostare
+tag_gate_category: "Monitoraggio"
+
+# Per action=check: valore atteso del tag
+tag_gate_expected_value: "0"
+
+# Per action=set: valore da impostare
+# tag_gate_set_value: "1"  # Definire quando si usa action=set
+
+# =============================================================================
+# VCENTER CREDENTIALS
+# =============================================================================
+# Queste variabili vengono iniettate da AWX vCenter Credential
+# NON definirle manualmente qui
+#
+# vcenter_hostname: vcenter.iren.local
+# vcenter_username: svc-ansible@vsphere.local
+# vcenter_password: ***
+# vcenter_validate_certs: false
+
+# =============================================================================
+# BEHAVIOR OPTIONS
+# =============================================================================
+# Debug mode - mostra informazioni dettagliate
+tag_gate_debug: false
+
+# Timeout per operazioni VMware (secondi)
+tag_gate_timeout: 30
+
+# =============================================================================
+# ESEMPI DI UTILIZZO
+# =============================================================================
+
+# Esempio 1: Check tag prima di playbook
+# ---
+# - name: Check maintenance gate
+#   include_role:
+#     name: vmware_tag_gate
+#   vars:
+#     tag_gate_action: check
+#     tag_gate_vm_name: "{{ guest_name }}"
+#     tag_gate_datacenter: "{{ datacenter }}"
+#     tag_gate_expected_value: "0"
+
+# Esempio 2: Set tag dopo playbook success
+# ---
+# - name: Reset maintenance tag
+#   include_role:
+#     name: vmware_tag_gate
+#   vars:
+#     tag_gate_action: set
+#     tag_gate_vm_name: "{{ guest_name }}"
+#     tag_gate_datacenter: "{{ datacenter }}"
+#     tag_gate_set_value: "1"
+
+# Esempio 3: List tags per debug
+# ---
+# - name: Show all VM tags
+#   include_role:
+#     name: vmware_tag_gate
+#   vars:
+#     tag_gate_action: list
+#     tag_gate_vm_name: "{{ guest_name }}"
+#     tag_gate_datacenter: "{{ datacenter }}"

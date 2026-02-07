@@ -1,0 +1,65 @@
+---
+# roles/vmware_snapshot/tasks/list_snapshots.yml
+# Lista tutti gli snapshot di una VM (utility per debug)
+
+- name: "[Snapshot] Validate vCenter credentials"
+  ansible.builtin.assert:
+    that:
+      - vcenter_hostname is defined
+      - vcenter_username is defined
+      - vcenter_password is defined
+    fail_msg: |
+      vCenter credentials non configurate.
+      Richieste: vcenter_hostname, vcenter_username, vcenter_password
+  run_once: true
+  delegate_to: localhost
+
+- name: "[Snapshot] Get snapshots for {{ snapshot_vm_name }}"
+  vmware.vmware.vm_snapshot_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+    datacenter: "{{ snapshot_datacenter }}"
+    name: "{{ snapshot_vm_name }}"
+  delegate_to: localhost
+  register: _snapshot_list
+
+- name: "[Snapshot] Display snapshots header"
+  ansible.builtin.debug:
+    msg:
+      - "╔════════════════════════════════════════════════════════════════╗"
+      - "║  VM SNAPSHOTS REPORT                                           ║"
+      - "╠════════════════════════════════════════════════════════════════╣"
+      - "║  VM Name: {{ snapshot_vm_name }}"
+      - "║  Datacenter: {{ snapshot_datacenter }}"
+      - "║"
+      - "║  Total Snapshots: {{ _snapshot_list.snapshot_info | length }}"
+      - "║"
+
+- name: "[Snapshot] Display each snapshot"
+  ansible.builtin.debug:
+    msg:
+      - "║  Snapshot #{{ loop.index }}:"
+      - "║    Name: {{ item.name }}"
+      - "║    Description: {{ item.description | default('N/A') }}"
+      - "║    Created: {{ item.create_time }}"
+      - "║    State: {{ item.state }}"
+      - "║    Quiesced: {{ item.quiesced | default('N/A') }}"
+      - "║"
+  loop: "{{ _snapshot_list.snapshot_info }}"
+  when: _snapshot_list.snapshot_info | length > 0
+
+- name: "[Snapshot] Display no snapshots message"
+  ansible.builtin.debug:
+    msg: "║  (No snapshots found)"
+  when: _snapshot_list.snapshot_info | length == 0
+
+- name: "[Snapshot] Display footer"
+  ansible.builtin.debug:
+    msg: "╚════════════════════════════════════════════════════════════════╝"
+
+- name: "[Snapshot] Set snapshots list fact"
+  ansible.builtin.set_fact:
+    snapshot_list: "{{ _snapshot_list.snapshot_info }}"
+    snapshot_count: "{{ _snapshot_list.snapshot_info | length }}"

@@ -1,0 +1,37 @@
+---
+# roles/vmware_tag_gate/meta/main.yml
+
+galaxy_info:
+  role_name: vmware_tag_gate
+  author: Iren SpA - ICT Infrastructure Team
+  description: |
+    Role per gestione tag VMware come gate di sicurezza.
+    Verifica e imposta tag vCenter per controllo accesso a workflow critici.
+    Progettato per integrazione con AWX/Ansible Automation Platform.
+
+  company: Iren SpA
+  license: MIT
+
+  min_ansible_version: "2.9"
+
+  platforms:
+    - name: VMware vCenter
+      versions:
+        - "7.0"
+        - "8.0"
+
+  galaxy_tags:
+    - vmware
+    - vcenter
+    - tags
+    - gate
+    - safety
+    - change_control
+    - awx
+    - iren
+
+dependencies: []
+
+# Collection requirements
+# NOTE: Collections devono essere installate separatamente
+# ansible-galaxy collection install vmware.vmware

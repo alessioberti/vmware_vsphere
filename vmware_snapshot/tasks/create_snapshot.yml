@@ -1,0 +1,217 @@
+---
+# roles/vmware_snapshot/tasks/create_snapshot.yml
+# Crea snapshot VM (hot o cold mode)
+
+- name: "[Snapshot] Validate vCenter credentials"
+  ansible.builtin.assert:
+    that:
+      - vcenter_hostname is defined
+      - vcenter_username is defined
+      - vcenter_password is defined
+    fail_msg: |
+      vCenter credentials non configurate.
+      Richieste: vcenter_hostname, vcenter_username, vcenter_password
+  run_once: true
+  delegate_to: localhost
+
+- name: "[Snapshot] Validate snapshot_mode"
+  ansible.builtin.assert:
+    that:
+      - snapshot_mode in ['hot', 'cold']
+    fail_msg: "snapshot_mode deve essere 'hot' o 'cold'"
+    success_msg: "Snapshot mode: {{ snapshot_mode }}"
+
+- name: "[Snapshot] Set snapshot name if not defined"
+  ansible.builtin.set_fact:
+    snapshot_name: "AWX-{{ tower_job_id | default('manual') }}-{{ ansible_date_time.epoch }}"
+  when: snapshot_name is not defined
+
+- name: "[Snapshot] Set snapshot description if not defined"
+  ansible.builtin.set_fact:
+    snapshot_description: "Pre-change snapshot - {{ tower_job_template_name | default('Manual execution') }} - {{ ansible_date_time.iso8601 }}"
+  when: snapshot_description is not defined
+
+- name: "[Snapshot] Info - Starting snapshot creation"
+  ansible.builtin.debug:
+    msg:
+      - "Creating {{ snapshot_mode | upper }} snapshot for {{ snapshot_vm_name }}"
+      - "Snapshot name: {{ snapshot_name }}"
+      - "Quiesce: {{ snapshot_quiesce }}"
+      - "Memory: {{ snapshot_memory }}"
+
+- name: "[Snapshot] Create HOT snapshot"
+  block:
+    - name: "[Snapshot] Create snapshot (VM powered on)"
+      vmware.vmware.vm_snapshot:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        datacenter: "{{ snapshot_datacenter }}"
+        folder: "{{ snapshot_folder | default(omit) }}"
+        name: "{{ snapshot_vm_name }}"
+        state: present
+        snapshot_name: "{{ snapshot_name }}"
+        description: "{{ snapshot_description }}"
+        quiesce: "{{ snapshot_quiesce }}"
+        memory_dump: "{{ snapshot_memory }}"
+      delegate_to: localhost
+      register: _snapshot_result
+
+    - name: "[Snapshot] Success - Hot snapshot created"
+      ansible.builtin.debug:
+        msg:
+          - "✓ HOT Snapshot created successfully"
+          - "VM: {{ snapshot_vm_name }}"
+          - "Snapshot: {{ snapshot_name }}"
+          - "Quiesce: {{ snapshot_quiesce }}"
+          - "Memory dump: {{ snapshot_memory }}"
+          - "Timestamp: {{ ansible_date_time.iso8601 }}"
+
+  when: snapshot_mode == 'hot'
+
+- name: "[Snapshot] Create COLD snapshot"
+  block:
+    - name: "[Snapshot] Get current VM power state"
+      vmware.vmware.vm_guest_powerstate_info:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        name: "{{ snapshot_vm_name }}"
+        datacenter: "{{ snapshot_datacenter }}"
+      delegate_to: localhost
+      register: _vm_power_state
+
+    - name: "[Snapshot] Debug - Current power state"
+      ansible.builtin.debug:
+        msg: "VM {{ snapshot_vm_name }} power state: {{ _vm_power_state.power_state }}"
+      when: snapshot_debug | default(false)
+
+    - name: "[Snapshot] Set power state fact"
+      ansible.builtin.set_fact:
+        _vm_was_powered_on: "{{ _vm_power_state.power_state == 'poweredOn' }}"
+
+    - name: "[Snapshot] Shutdown VM gracefully"
+      vmware.vmware.vm_guest_powerstate:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        name: "{{ snapshot_vm_name }}"
+        datacenter: "{{ snapshot_datacenter }}"
+        state: shutdown-guest
+        state_change_timeout: "{{ snapshot_cold_shutdown_timeout }}"
+      delegate_to: localhost
+      when: _vm_was_powered_on
+      register: _shutdown_result
+
+    - name: "[Snapshot] Wait for VM to be powered off"
+      vmware.vmware.vm_guest_powerstate_info:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        name: "{{ snapshot_vm_name }}"
+        datacenter: "{{ snapshot_datacenter }}"
+      delegate_to: localhost
+      register: _power_check
+      until: _power_check.power_state == 'poweredOff'
+      retries: "{{ (snapshot_cold_shutdown_timeout / 10) | int }}"
+      delay: 10
+      when: _vm_was_powered_on
+
+    - name: "[Snapshot] Create snapshot (VM powered off)"
+      vmware.vmware.vm_snapshot:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        datacenter: "{{ snapshot_datacenter }}"
+        folder: "{{ snapshot_folder | default(omit) }}"
+        name: "{{ snapshot_vm_name }}"
+        state: present
+        snapshot_name: "{{ snapshot_name }}"
+        description: "{{ snapshot_description }}"
+        quiesce: false  # VM is off, no quiesce needed
+        memory_dump: false  # VM is off, no memory
+      delegate_to: localhost
+      register: _snapshot_result
+
+    - name: "[Snapshot] Power on VM"
+      vmware.vmware.vm_guest_powerstate:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        name: "{{ snapshot_vm_name }}"
+        datacenter: "{{ snapshot_datacenter }}"
+        state: powered-on
+      delegate_to: localhost
+      when: _vm_was_powered_on
+      register: _poweron_result
+
+    - name: "[Snapshot] Wait for VMware Tools"
+      vmware.vmware.vm_guest_info:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        name: "{{ snapshot_vm_name }}"
+        datacenter: "{{ snapshot_datacenter }}"
+      delegate_to: localhost
+      register: _tools_check
+      until:
+        - _tools_check.guest_info is defined
+        - _tools_check.guest_info.tools_running_status | default('') == 'guestToolsRunning'
+      retries: "{{ (snapshot_cold_boot_wait / 10) | int }}"
+      delay: 10
+      when:
+        - _vm_was_powered_on
+        - snapshot_cold_verify_tools
+
+    - name: "[Snapshot] Success - Cold snapshot created"
+      ansible.builtin.debug:
+        msg:
+          - "✓ COLD Snapshot created successfully"
+          - "VM: {{ snapshot_vm_name }}"
+          - "Snapshot: {{ snapshot_name }}"
+          - "VM was powered on: {{ _vm_was_powered_on }}"
+          - "VM shutdown time: {{ _shutdown_result.changed_time | default('N/A') if _vm_was_powered_on else 'N/A' }}"
+          - "VM powered back on: {{ _vm_was_powered_on }}"
+          - "Timestamp: {{ ansible_date_time.iso8601 }}"
+
+  when: snapshot_mode == 'cold'
+
+  rescue:
+    - name: "[Snapshot] Emergency - Attempt to power on VM"
+      vmware.vmware.vm_guest_powerstate:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ vcenter_validate_certs | default(false) }}"
+        name: "{{ snapshot_vm_name }}"
+        datacenter: "{{ snapshot_datacenter }}"
+        state: powered-on
+      delegate_to: localhost
+      when:
+        - _vm_was_powered_on is defined
+        - _vm_was_powered_on
+      ignore_errors: true
+
+    - name: "[Snapshot] Fail - Cold snapshot failed"
+      ansible.builtin.fail:
+        msg: |
+          ❌ COLD snapshot FAILED for {{ snapshot_vm_name }}
+
+          Emergency action taken: Attempted to power VM back on
+
+          Please verify VM status in vCenter and investigate failure.
+          Error: {{ ansible_failed_result.msg | default('Unknown error') }}
+
+- name: "[Snapshot] Set snapshot result facts"
+  ansible.builtin.set_fact:
+    snapshot_created: true
+    snapshot_name_created: "{{ snapshot_name }}"
+    snapshot_mode_used: "{{ snapshot_mode }}"
+    snapshot_timestamp: "{{ ansible_date_time.iso8601 }}"

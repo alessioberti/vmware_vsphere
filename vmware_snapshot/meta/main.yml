@@ -1,0 +1,37 @@
+---
+# roles/vmware_snapshot/meta/main.yml
+
+galaxy_info:
+  role_name: vmware_snapshot
+  author: Iren SpA - ICT Infrastructure Team
+  description: |
+    Role per gestione snapshot VMware vSphere.
+    Supporta creazione snapshot hot/cold, rimozione, e listing.
+    Progettato per integrazione con AWX/Ansible Automation Platform.
+
+  company: Iren SpA
+  license: MIT
+
+  min_ansible_version: "2.9"
+
+  platforms:
+    - name: VMware vCenter
+      versions:
+        - "7.0"
+        - "8.0"
+
+  galaxy_tags:
+    - vmware
+    - vcenter
+    - snapshot
+    - backup
+    - rollback
+    - change_management
+    - awx
+    - iren
+
+dependencies: []
+
+# Collection requirements
+# NOTE: Collections devono essere installate separatamente
+# ansible-galaxy collection install vmware.vmware

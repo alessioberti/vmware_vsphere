@@ -1,0 +1,38 @@
+---
+# =============================================================================
+# roles/linux_storage_extend/tasks/main.yml
+# =============================================================================
+# Estende un disco vSphere + LVM + XFS online, zero downtime.
+#
+# FLOW:
+#   1. Trova device Linux tramite UUID (stesso meccanismo di linux_storage)
+#   2. Trova il disco vSphere corrispondente tramite backing_uuid
+#   3. Espande il VMDK su vSphere alla nuova dimensione
+#   4. Rescan SCSI sul guest + pvresize
+#   5. lvextend -r (include xfs_growfs automaticamente)
+#
+# ZERO DOWNTIME: xfs_growfs supporta grow online su filesystem montato.
+# =============================================================================
+
+- name: "extend | Preflight"
+  ansible.builtin.include_tasks: preflight.yml
+  tags: [preflight, always]
+
+- name: "extend | Rileva device e UUID per {{ linux_storage_extend_target_mount }}"
+  ansible.builtin.include_tasks: detect.yml
+  tags: [detect]
+
+- name: "extend | Espandi VMDK su vSphere"
+  ansible.builtin.include_tasks: expand_vsphere.yml
+  tags: [vsphere]
+  when: linux_storage_extend_run_mode == 'apply'
+
+- name: "extend | Grow LVM + XFS online"
+  ansible.builtin.include_tasks: grow_lvm.yml
+  tags: [grow]
+  when: linux_storage_extend_run_mode == 'apply'
+
+- name: "extend | Valida nuova dimensione"
+  ansible.builtin.include_tasks: validate.yml
+  tags: [validate]
+  when: linux_storage_extend_run_mode == 'apply'

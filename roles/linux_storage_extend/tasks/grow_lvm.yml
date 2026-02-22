@@ -1,0 +1,50 @@
+---
+# =============================================================================
+# roles/linux_storage_extend/tasks/grow_lvm.yml
+# =============================================================================
+# Rescan SCSI → pvresize → lvextend -r (include xfs_growfs automaticamente)
+# Tutto online, zero downtime.
+# =============================================================================
+
+- name: "grow | Rescan device {{ _pv_device }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    BASE=$(echo "{{ _pv_device }}" | sed 's/[0-9]*$//')
+    BASENAME=$(basename "$BASE")
+    # Rescan del device specifico (più sicuro di rescan di tutti gli host)
+    if [ -f "/sys/block/${BASENAME}/device/rescan" ]; then
+      echo 1 > "/sys/block/${BASENAME}/device/rescan"
+    else
+      # Fallback: rescan tutti gli host SCSI
+      for host in /sys/class/scsi_host/host*; do
+        echo "- - -" > "$host/scan"
+      done
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+  become: true
+
+- name: "grow | udevadm settle post-rescan"
+  ansible.builtin.command:
+    cmd: "udevadm settle --timeout=30"
+  changed_when: false
+  become: true
+
+- name: "grow | pvresize {{ _pv_device }}"
+  ansible.builtin.command:
+    cmd: "pvresize {{ _pv_device }}"
+  register: _pvresize
+  changed_when: _pvresize.rc == 0
+  become: true
+
+# lvextend -r: include grow del filesystem automaticamente
+# Per XFS: equivale a lvextend + xfs_growfs (operazione online)
+- name: "grow | lvextend -r {{ _extend_lv_path }} a {{ linux_storage_extend_new_size_gb }}G"
+  ansible.builtin.command:
+    cmd: "lvextend -r -L {{ linux_storage_extend_new_size_gb }}G {{ _extend_lv_path }}"
+  register: _lvextend
+  changed_when: _lvextend.rc == 0
+  become: true
+  # Se già alla dimensione target, lvextend ritorna rc=5 (not enough space o già ok)
+  failed_when: _lvextend.rc != 0 and _lvextend.rc != 5

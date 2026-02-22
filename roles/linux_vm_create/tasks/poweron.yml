@@ -1,0 +1,29 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/poweron.yml
+# =============================================================================
+# Accende la VM dopo l'aggiunta dei dischi e attende SSH.
+# La customization vSphere (hostname, IP) viene applicata al primo boot.
+# =============================================================================
+
+- name: "PowerOn | Accendi {{ _vm.name }}"
+  community.vmware.vmware_guest:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    datacenter: "{{ vm_datacenter }}"
+    name: "{{ _vm.name }}"
+    state: poweredon
+    wait_for_ip_address: true
+    wait_for_ip_address_timeout: "{{ linux_vm_create_ip_wait_timeout }}"
+  delegate_to: localhost
+
+- name: "PowerOn | Attendi SSH su {{ _vm.ip }}"
+  ansible.builtin.wait_for:
+    host: "{{ _vm.ip }}"
+    port: 22
+    timeout: "{{ linux_vm_create_ssh_wait_timeout }}"
+    delay: "{{ linux_vm_create_ssh_wait_delay }}"
+    state: started
+  delegate_to: localhost

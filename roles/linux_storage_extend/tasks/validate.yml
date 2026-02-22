@@ -1,0 +1,39 @@
+---
+# =============================================================================
+# roles/linux_storage_extend/tasks/validate.yml
+# =============================================================================
+
+- name: "validate | Dimensione filesystem dopo extend"
+  ansible.builtin.shell: |
+    df -BG --output=size {{ linux_storage_extend_target_mount }} | tail -1 | tr -d 'G '
+  register: _new_size
+  changed_when: false
+  become: true
+
+- name: "validate | Assert dimensione >= target"
+  ansible.builtin.assert:
+    that:
+      - _new_size.stdout | trim | int >= linux_storage_extend_new_size_gb | int
+    fail_msg: |
+      ERRORE: Dimensione post-extend {{ _new_size.stdout | trim }} GB
+      è inferiore al target {{ linux_storage_extend_new_size_gb }} GB.
+    success_msg: |
+      ✓ {{ linux_storage_extend_target_mount }}:
+        {{ _new_size.stdout | trim }} GB (target: {{ linux_storage_extend_new_size_gb }} GB)
+
+- name: "validate | Filesystem ancora montato e scrivibile"
+  ansible.builtin.shell: |
+    mountpoint -q {{ linux_storage_extend_target_mount }} && \
+    touch {{ linux_storage_extend_target_mount }}/.ansible_write_test && \
+    rm {{ linux_storage_extend_target_mount }}/.ansible_write_test && \
+    echo "ok"
+  register: _write_test
+  changed_when: false
+  become: true
+
+- name: "validate | Assert filesystem scrivibile"
+  ansible.builtin.assert:
+    that:
+      - _write_test.stdout == 'ok'
+    fail_msg: "ERRORE: {{ linux_storage_extend_target_mount }} non è scrivibile dopo extend."
+    success_msg: "✓ {{ linux_storage_extend_target_mount }} scrivibile"

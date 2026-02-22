@@ -1,0 +1,45 @@
+---
+# =============================================================================
+# playbooks/storage_extend.yml
+# =============================================================================
+# Estende un disco su una VM esistente — online, zero downtime.
+# Usato:
+#   a) Subito dopo storage_provision nel workflow greenfield
+#      (porta i dischi da 10GB al sizing target da Survey)
+#   b) In futuro per espansione capacità senza disservizio
+#
+# AWX Survey:
+#   change_number       CHG/RITM/INC + cifre  (obbligatorio)
+#   run_mode            check | apply
+#   target_mount        /oracle | /oradata/DATA | /oradata/RECO (scelta)
+#   new_size_gb         Dimensione totale target in GB (integer)
+#
+# INVENTORY: target la VM specifica (--limit <vm_name>)
+# ALLOW SIMULTANEOUS: NO — mai espandere più VM contemporaneamente
+# =============================================================================
+
+- name: "Storage Extend | Estendi disco online, zero downtime"
+  hosts: "all"
+  gather_facts: false
+  any_errors_fatal: true
+  serial: 1    # Una VM alla volta per sicurezza
+
+  pre_tasks:
+    - name: "Safety | Esattamente 1 host target"
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+        fail_msg: |
+          ERRORE: storage_extend deve essere eseguito su esattamente 1 host.
+          Usare --limit <vm_name> per targetare una singola VM.
+          Host selezionati: {{ ansible_play_hosts_all | join(', ') }}
+      run_once: true
+      delegate_to: localhost
+
+  roles:
+    - role: linux_storage_extend
+      vars:
+        linux_storage_extend_change_number: "{{ change_number }}"
+        linux_storage_extend_run_mode: "{{ run_mode | default('check') }}"
+        linux_storage_extend_target_mount: "{{ target_mount }}"
+        linux_storage_extend_new_size_gb: "{{ new_size_gb | int }}"

@@ -1,0 +1,45 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/clone.yml
+# =============================================================================
+# Clone VM da template vSphere in stato poweredoff.
+# La VM rimane spenta per permettere l'aggiunta sicura dei dischi dati
+# prima del primo boot. Questo evita race condition tra lo scan SCSI
+# del kernel e l'aggiunta dei VMDK da vSphere.
+# =============================================================================
+
+- name: "Clone | {{ _vm.name }} da {{ vm_template }} (poweredoff)"
+  community.vmware.vmware_guest:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    datacenter: "{{ vm_datacenter }}"
+    cluster: "{{ vm_cluster }}"
+    folder: "{{ vm_folder }}"
+    datastore: "{{ vm_datastore }}"
+    name: "{{ _vm.name }}"
+    template: "{{ vm_template }}"
+    state: poweredoff
+    hardware:
+      num_cpus: "{{ vm_sizing[_vm.role].cpus }}"
+      memory_mb: "{{ vm_sizing[_vm.role].memory_mb }}"
+    customization_spec: "{{ vm_customization_spec }}"
+    customization:
+      hostname: "{{ _vm.name }}"
+      domain: "{{ dns_domain }}"
+      network:
+        - name: "{{ vm_network }}"
+          ip: "{{ _vm.ip }}"
+          netmask: "{{ vm_netmask }}"
+          gateway: "{{ vm_gateway }}"
+  delegate_to: localhost
+  register: _clone_result
+
+- name: "Clone | Verifica clone completato per {{ _vm.name }}"
+  ansible.builtin.assert:
+    that:
+      - not _clone_result.failed | default(false)
+    fail_msg: |
+      ERRORE: Clone di {{ _vm.name }} fallito.
+      Verificare log vCenter e spazio disponibile su {{ vm_datastore }}.

@@ -1,0 +1,41 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/summary.yml
+# =============================================================================
+
+- name: "Summary | VM Create"
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════
+      VM CREATE — {{ 'COMPLETATO' if linux_vm_create_run_mode == 'apply' else 'DRY RUN' }}
+      ══════════════════════════════════════════════════════════════
+      Change:   {{ linux_vm_create_change_number }}
+      Ambiente: {{ linux_vm_create_ambiente }}
+
+      VM {{ 'create' if linux_vm_create_run_mode == 'apply' else 'da creare' }}:
+      {% for vm in linux_vm_create_vms %}
+        • {{ vm.name }}.{{ dns_domain }} [{{ vm.role | upper }}]
+            IP:   {{ vm.ip }}
+            CPU:  {{ vm_sizing[vm.role].cpus }} vCPU
+            RAM:  {{ vm_sizing[vm.role].memory_mb }} MB
+            {% set profile = linux_vm_create_disk_profiles[vm.role] %}
+            {% if profile.disks | length > 0 %}
+            Dischi aggiunti ({{ profile.disks | length }}x {{ vm_disk_initial_gb }}GB):
+            {% for d in profile.disks %}
+              - {{ d.label }} → {{ d.mount_hint }} (target: {{ d.target_gb }}GB)
+                UUID attr: {{ d.attr }}
+            {% endfor %}
+            {% else %}
+            Dischi: solo OS
+            {% endif %}
+      {% endfor %}
+
+      {% if linux_vm_create_run_mode == 'apply' %}
+      PROSSIMI STEP AWX WORKFLOW:
+        → storage_provision  (UUID-based LVM + XFS su dischi dati)
+        → storage_extend     (porta dischi al sizing target)
+        → os_validate        (healthcheck pre-layer applicativo)
+      {% else %}
+      Per applicare: run_mode=apply
+      {% endif %}
+      ══════════════════════════════════════════════════════════════

@@ -1,0 +1,6 @@
+---
+# roles/linux_storage_extend/defaults/main.yml
+linux_storage_extend_run_mode: "check"
+linux_storage_extend_target_mount: ""     # obbligatorio — es: /oracle
+linux_storage_extend_new_size_gb: 0       # obbligatorio — dimensione TOTALE in GB
+linux_storage_extend_change_number: ""    # obbligatorio — CHG/RITM/INC

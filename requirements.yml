@@ -1,0 +1,24 @@
+---
+# =============================================================================
+# requirements.yml
+# =============================================================================
+# Collection richieste sull'Execution Environment AWX.
+# Installare con: ansible-galaxy collection install -r requirements.yml
+# =============================================================================
+
+collections:
+  # VMware vSphere — clone VM, gestione dischi, tag, guest info
+  # community.vmware è mantenuto attivamente (v6.x → Nov 2027)
+  # Usato in: linux_vm_create, linux_storage_extend
+  - name: community.vmware
+    version: ">=5.0.0"
+
+  # Filtri IP, validazione CIDR — usati nei preflight
+  - name: ansible.utils
+    version: ">=2.0.0"
+
+  # NetBox IPAM — lookup e update status IP
+  # Usato in: linux_vm_create (via uri diretto, non moduli netbox)
+  # Incluso per compatibilità futura
+  - name: netbox.netbox
+    version: ">=3.0.0"

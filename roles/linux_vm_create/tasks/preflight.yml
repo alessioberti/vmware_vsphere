@@ -1,0 +1,134 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/preflight.yml
+# =============================================================================
+# Valida variabili obbligatorie da AWX Survey prima di qualsiasi operazione.
+# Fail-fast: blocca tutto se una variabile è malformata.
+# =============================================================================
+
+- name: "Preflight | change_number obbligatorio e formato valido"
+  ansible.builtin.assert:
+    that:
+      - linux_vm_create_change_number | length > 0
+      - linux_vm_create_change_number | regex_search('^(CHG|RITM|INC)[0-9]{7,10}$')
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      ERRORE: change_number non valido
+        Valore: '{{ linux_vm_create_change_number }}'
+        Formato atteso: CHG0012345 | RITM0054321 | INC0098765
+      ══════════════════════════════════════════════════════════════
+
+- name: "Preflight | ambiente valido"
+  ansible.builtin.assert:
+    that:
+      - linux_vm_create_ambiente in ['NPV', 'PRD']
+    fail_msg: |
+      ERRORE: ambiente='{{ linux_vm_create_ambiente }}'
+      Valori ammessi: NPV | PRD
+
+- name: "Preflight | run_mode valido"
+  ansible.builtin.assert:
+    that:
+      - linux_vm_create_run_mode in ['check', 'apply']
+    fail_msg: "ERRORE: run_mode='{{ linux_vm_create_run_mode }}' — valori: check | apply"
+
+- name: "Preflight | vm list non vuota"
+  ansible.builtin.assert:
+    that:
+      - linux_vm_create_vms | length > 0
+      - linux_vm_create_vms | length <= 10
+    fail_msg: "ERRORE: linux_vm_create_vms deve contenere 1-10 VM"
+
+- name: "Preflight | struttura ogni VM entry"
+  ansible.builtin.assert:
+    that:
+      - item.name is defined and item.name | length > 0
+      - item.ip is defined and item.ip | ansible.utils.ipv4
+      - item.role is defined and item.role in ['cdb', 'ords', 'generic']
+      - item.role in linux_vm_create_disk_profiles
+    fail_msg: |
+      ERRORE: VM entry malformata: {{ item }}
+      Campi obbligatori: name (str), ip (IPv4), role (cdb|ords|generic)
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: "Preflight | naming convention e coerenza ambiente"
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[a-z0-9]+-(?:npv|prd)-(?:cdb|ords|app)\d*$')
+      - linux_vm_create_ambiente | lower in item.name
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      ERRORE: Naming convention non valida
+        VM:      {{ item.name }}
+        Pattern: {datacenter}-{npv|prd}-{cdb|ords|app}[N]
+        Esempi:  inf01-npv-cdb, inf01-prd-ords1, inf01-npv-app01
+        Ambiente '{{ linux_vm_create_ambiente | lower }}' deve
+        essere nel nome VM.
+      ══════════════════════════════════════════════════════════════
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: "Preflight | template vSphere — verifica disk.EnableUUID=TRUE"
+  community.vmware.vmware_guest_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    datacenter: "{{ vm_datacenter }}"
+    name: "{{ vm_template }}"
+  register: _template_info
+  delegate_to: localhost
+
+- name: "Preflight | assert disk.EnableUUID=TRUE sul template"
+  ansible.builtin.assert:
+    that:
+      - _template_info.instance is defined
+      - >-
+        (_template_info.instance.advanced_settings
+         | default({})
+         | dict2items
+         | selectattr('key', 'equalto', 'disk.enableUUID')
+         | map(attribute='value')
+         | first
+         | default('FALSE')
+         | upper) == 'TRUE'
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      PREFLIGHT FALLITO — Template: disk.EnableUUID non è TRUE
+        Template: {{ vm_template }}
+
+        Senza disk.EnableUUID=TRUE non è possibile correlare
+        i dischi vSphere con i device Linux (/dev/sdX non affidabile).
+        Questo compromette linux_storage e linux_storage_extend.
+
+        AZIONE:
+          vCenter → {{ vm_template }} → Edit Settings
+          VM Options → Advanced → Configuration Parameters
+          Aggiungere: disk.enableUUID = TRUE
+      ══════════════════════════════════════════════════════════════
+    success_msg: "Template {{ vm_template }}: disk.EnableUUID=TRUE ✓"
+
+- name: "Preflight | log parametri"
+  ansible.builtin.debug:
+    msg: |
+      ══════════════════════════════════════════════════════════════
+      PARAMETRI WORKFLOW
+      ══════════════════════════════════════════════════════════════
+      Change:   {{ linux_vm_create_change_number }}
+      Ambiente: {{ linux_vm_create_ambiente }}
+      Run Mode: {{ linux_vm_create_run_mode | upper }}
+      Template: {{ vm_template }} (disk.EnableUUID ✓)
+      VM: {{ linux_vm_create_vms | length }}
+      {% for vm in linux_vm_create_vms %}
+        • {{ vm.name }} → {{ vm.ip }} [{{ vm.role | upper }}]
+          {% set profile = linux_vm_create_disk_profiles[vm.role] %}
+          {% if profile.disks | length > 0 %}
+          Dischi: {{ profile.disks | map(attribute='mount_hint') | join(', ') }}
+          {% else %}
+          Dischi: solo OS
+          {% endif %}
+      {% endfor %}
+      ══════════════════════════════════════════════════════════════

@@ -1,0 +1,60 @@
+---
+# =============================================================================
+# inventory/group_vars/all.yml
+# =============================================================================
+# Variabili infrastrutturali condivise da tutti gli ambienti.
+# Override per NPV in npv.yml, per PRD in prd.yml.
+#
+# SICUREZZA: variabili sensibili (token, password) → AWX Credential Types
+# =============================================================================
+
+# --- DNS ---
+dns_domain: "iren.it"
+dns_team_queue: "SD-RETI-DNS@iren.it"
+
+# --- NetBox ---
+netbox_url: "https://netbox.iren.it"
+# netbox_token → AWX Credential Type: NetBox
+
+# --- vCenter ---
+vcenter_hostname: "vcenter.iren.it"
+# vcenter_username / vcenter_password → AWX Credential Type: VMware vCenter
+validate_certs_vcenter: true
+
+# --- Template vSphere ---
+vm_template: "templ-olx9-db19-apex"
+vm_customization_spec: "OL9-Oracle-Standard"
+
+# --- Rete ---
+vm_netmask: "255.255.255.0"
+vm_prefix_length: "24"
+
+# --- Custom Attributes vSphere per UUID correlation ---
+# Questi attributi vengono scritti su ogni VM durante vm_create
+# e letti da linux_storage per identificare i dischi senza usare /dev/sdX
+vsphere_attr_disk_oracle: "disk_uuid_oracle"   # disco → /oracle (o mount personalizzato)
+vsphere_attr_disk_data:   "disk_uuid_data"     # disco → mount DATA
+vsphere_attr_disk_reco:   "disk_uuid_reco"     # disco → mount RECO
+
+# --- Sizing dischi — valori di default (override via AWX Survey) ---
+# Tutti i dischi vengono creati a 10GB e poi estesi al sizing target
+# dopo il primo boot. Questo garantisce che la VM parta velocemente
+# e lo storage venga configurato in modo robusto via UUID correlation.
+vm_disk_initial_gb: 10      # dimensione creazione (uguale per tutti)
+
+# Sizing target per profilo CDB (override in Survey)
+vm_disk_oracle_gb: 100      # /oracle — Oracle Home binari
+vm_disk_data_gb: 200        # mount DATA — datafiles
+vm_disk_reco_gb: 100        # mount RECO — FRA
+
+# --- Sizing VM per role (override in Survey) ---
+vm_sizing:
+  cdb:
+    cpus: 4
+    memory_mb: 32768
+  ords:
+    cpus: 2
+    memory_mb: 8192
+  generic:
+    cpus: 2
+    memory_mb: 4096

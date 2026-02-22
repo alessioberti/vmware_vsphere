@@ -1,0 +1,50 @@
+---
+# =============================================================================
+# playbooks/vm_create.yml
+# =============================================================================
+# Entry point AWX per provisioning VM vSphere general purpose.
+# Invoca il role linux_vm_create con parametri da AWX Survey.
+#
+# AWX Survey — Variabili richieste:
+#   change_number   CHG/RITM/INC + 7-10 cifre
+#   ambiente        NPV | PRD
+#   run_mode        check | apply  (default: check)
+#   vm_role         cdb | ords | generic
+#   vm_definitions  Lista YAML VM (textarea)
+#
+# ESEMPIO vm_definitions (textarea YAML):
+#   - name: inf01-npv-cdb
+#     ip: 10.10.10.50
+#     role: cdb
+#   - name: inf01-npv-ords1
+#     ip: 10.10.10.51
+#     role: ords
+#
+# AWX Survey — Variabili sizing (mostrate solo se role=cdb):
+#   vm_disk_oracle_gb    default: 100
+#   vm_disk_data_gb      default: 200
+#   vm_disk_reco_gb      default: 100
+# =============================================================================
+
+- name: "VM Create | Provisioning VM vSphere"
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+
+  pre_tasks:
+    - name: "Survey | Normalizza vm_definitions da stringa YAML se necessario"
+      ansible.builtin.set_fact:
+        _vms_parsed: >-
+          {{
+            vm_definitions
+            if vm_definitions is iterable and vm_definitions is not string
+            else vm_definitions | from_yaml
+          }}
+
+  roles:
+    - role: linux_vm_create
+      vars:
+        linux_vm_create_change_number: "{{ change_number }}"
+        linux_vm_create_ambiente: "{{ ambiente }}"
+        linux_vm_create_run_mode: "{{ run_mode | default('check') }}"
+        linux_vm_create_vms: "{{ _vms_parsed }}"

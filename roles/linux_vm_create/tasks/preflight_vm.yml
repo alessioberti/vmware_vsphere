@@ -1,0 +1,154 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/preflight_vm.yml
+# =============================================================================
+# Chiamato in loop su ogni VM entry (_vm).
+# Verifica: NetBox reserved, DNS A, DNS PTR, vSphere assenza, IP conflict.
+# =============================================================================
+
+# --- NetBox ---
+- name: "Preflight VM | NetBox: cerca IP per {{ _vm.name }}"
+  ansible.builtin.uri:
+    url: >-
+      {{ netbox_url }}/api/ipam/ip-addresses/?dns_name=
+      {{ _vm.name }}.{{ dns_domain }}&status=reserved
+    method: GET
+    headers:
+      Authorization: "Token {{ netbox_token }}"
+    validate_certs: true
+    return_content: true
+    timeout: 30
+  register: _nb_result
+  delegate_to: localhost
+
+- name: "Preflight VM | NetBox: assert IP reserved e corretto"
+  ansible.builtin.assert:
+    that:
+      - _nb_result.json.count == 1
+      - _nb_result.json.results[0].status.value == 'reserved'
+      - _nb_result.json.results[0].address | ansible.utils.ipaddr('address') == _vm.ip
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      PREFLIGHT FALLITO — NetBox: IP non trovato o non reserved
+        VM:       {{ _vm.name }}
+        IP:       {{ _vm.ip }}
+        DNS Name: {{ _vm.name }}.{{ dns_domain }}
+        Risultati: {{ _nb_result.json.count }}
+
+        AZIONI:
+          1. Aprire {{ netbox_url }}/ipam/ip-addresses/
+          2. Creare record:
+               Address:  {{ _vm.ip }}/{{ vm_prefix_length }}
+               DNS Name: {{ _vm.name }}.{{ dns_domain }}
+               Status:   Reserved
+               Tags:     {{ linux_vm_create_change_number }}
+          3. Rilancire dopo correzione.
+      ══════════════════════════════════════════════════════════════
+    success_msg: "NetBox ✓ {{ _vm.name }} → {{ _vm.ip }} (reserved)"
+
+# --- DNS Forward ---
+- name: "Preflight VM | DNS A: risoluzione {{ _vm.name }}.{{ dns_domain }}"
+  ansible.builtin.command:
+    cmd: "dig +short +time=5 +tries=2 {{ _vm.name }}.{{ dns_domain }} A"
+  register: _dns_fwd
+  changed_when: false
+  delegate_to: localhost
+
+- name: "Preflight VM | DNS A: assert record corretto"
+  ansible.builtin.assert:
+    that:
+      - _dns_fwd.stdout | trim | length > 0
+      - _dns_fwd.stdout | trim == _vm.ip
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      PREFLIGHT FALLITO — DNS: record A mancante o IP errato
+        Hostname:   {{ _vm.name }}.{{ dns_domain }}
+        IP atteso:  {{ _vm.ip }}
+        IP trovato: {{ _dns_fwd.stdout | trim | default('(nessuno)') }}
+
+        AZIONI:
+          Ticket a {{ dns_team_queue }}
+          Record A: {{ _vm.name }}.{{ dns_domain }} → {{ _vm.ip }}
+          Change: {{ linux_vm_create_change_number }}
+      ══════════════════════════════════════════════════════════════
+    success_msg: "DNS A ✓ {{ _vm.name }} → {{ _dns_fwd.stdout | trim }}"
+
+# --- DNS Reverse ---
+- name: "Preflight VM | DNS PTR: risoluzione {{ _vm.ip }}"
+  ansible.builtin.command:
+    cmd: "dig +short +time=5 +tries=2 -x {{ _vm.ip }}"
+  register: _dns_rev
+  changed_when: false
+  delegate_to: localhost
+
+- name: "Preflight VM | DNS PTR: assert record corretto"
+  ansible.builtin.assert:
+    that:
+      - _dns_rev.stdout | trim | length > 0
+      - _dns_rev.stdout | trim == _vm.name + '.' + dns_domain + '.'
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      PREFLIGHT FALLITO — DNS: record PTR mancante o errato
+        IP:          {{ _vm.ip }}
+        PTR atteso:  {{ _vm.name }}.{{ dns_domain }}.
+        PTR trovato: {{ _dns_rev.stdout | trim | default('(nessuno)') }}
+
+        AZIONI:
+          Ticket a {{ dns_team_queue }}
+          Change: {{ linux_vm_create_change_number }}
+      ══════════════════════════════════════════════════════════════
+    success_msg: "DNS PTR ✓ {{ _vm.ip }} → {{ _dns_rev.stdout | trim }}"
+
+# --- vSphere: VM non esiste ---
+- name: "Preflight VM | vSphere: verifica assenza {{ _vm.name }}"
+  community.vmware.vmware_guest_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    datacenter: "{{ vm_datacenter }}"
+    name: "{{ _vm.name }}"
+  register: _vsphere_check
+  delegate_to: localhost
+  failed_when: false
+
+- name: "Preflight VM | vSphere: assert VM non esiste"
+  ansible.builtin.assert:
+    that:
+      - _vsphere_check.failed or
+        _vsphere_check.instance is not defined or
+        _vsphere_check.instance | length == 0
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      PREFLIGHT FALLITO — VM già esistente in vSphere
+        VM: {{ _vm.name }} esiste già in {{ vm_datacenter }}
+
+        AZIONI:
+          1. Verificare se è residuo di provisioning fallito
+          2. Se residuo → CR cleanup prima di procedere
+          3. Se VM legittima → scegliere nome diverso
+        Change: {{ linux_vm_create_change_number }}
+      ══════════════════════════════════════════════════════════════
+    success_msg: "vSphere ✓ {{ _vm.name }} non esiste"
+
+# --- IP Conflict ---
+- name: "Preflight VM | IP conflict: ping {{ _vm.ip }}"
+  ansible.builtin.command:
+    cmd: "ping -c 2 -W 1 {{ _vm.ip }}"
+  register: _ping
+  failed_when: false
+  changed_when: false
+  delegate_to: localhost
+
+- name: "Preflight VM | IP conflict: assert IP silente"
+  ansible.builtin.assert:
+    that:
+      - _ping.rc != 0
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      PREFLIGHT FALLITO — IP Conflict: {{ _vm.ip }} risponde!
+        L'IP è già in uso sulla rete.
+        Verificare in NetBox e vCenter.
+        Change: {{ linux_vm_create_change_number }}
+      ══════════════════════════════════════════════════════════════
+    success_msg: "IP ✓ {{ _vm.ip }} silente"

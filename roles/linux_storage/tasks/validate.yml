@@ -1,0 +1,44 @@
+---
+# roles/linux_storage/tasks/validate.yml
+- name: "validate | Tutti i mount point attivi"
+  ansible.builtin.shell: |
+    mountpoint -q {{ item.mount }} && echo "ok" || echo "fail"
+  register: _mp_check
+  changed_when: false
+  loop: "{{ linux_storage_disks }}"
+  loop_control:
+    label: "{{ item.mount }}"
+  become: true
+
+- name: "validate | Assert tutti montati"
+  ansible.builtin.assert:
+    that:
+      - item.stdout == 'ok'
+    fail_msg: "ERRORE: {{ item.item.mount }} non è montato"
+    success_msg: "✓ {{ item.item.mount }} montato"
+  loop: "{{ _mp_check.results }}"
+  loop_control:
+    label: "{{ item.item.mount }}"
+
+- name: "validate | Verifica fstab contiene UUID (non device name)"
+  ansible.builtin.shell: |
+    grep "{{ item.mount }}" /etc/fstab | grep -v "^#" | grep -v "/dev/sd"
+  register: _fstab_check
+  changed_when: false
+  loop: "{{ linux_storage_disks }}"
+  loop_control:
+    label: "{{ item.mount }}"
+  become: true
+
+- name: "validate | Assert fstab usa /dev/mapper o UUID"
+  ansible.builtin.assert:
+    that:
+      - item.rc == 0
+    fail_msg: |
+      ATTENZIONE: {{ item.item.mount }} in fstab usa un device name
+      non stabile (/dev/sdX). Questo può causare problemi al riavvio.
+      Sostituire con UUID o /dev/mapper/vg-lv.
+  loop: "{{ _fstab_check.results }}"
+  loop_control:
+    label: "{{ item.item.mount }}"
+  ignore_errors: true

@@ -1,0 +1,46 @@
+---
+# =============================================================================
+# roles/linux_storage/tasks/main.yml
+# =============================================================================
+# Setup LVM + XFS con UUID-based device detection.
+#
+# PROBLEMA RISOLTO:
+#   /dev/sdX non è deterministico — lo stesso disco fisico può ricevere
+#   un device name diverso ad ogni riavvio della VM.
+#
+# SOLUZIONE:
+#   1. Leggi backing_uuid dal Custom Attribute vSphere (scritto da linux_vm_create)
+#   2. Usa udevadm per trovare il device Linux con quell'UUID (ID_SERIAL)
+#   3. Crea PV/VG/LV su quel device specifico
+#   4. Monta con UUID filesystem in /etc/fstab (mai device name)
+#
+# IDEMPOTENZA:
+#   - Ogni step verifica se il VG/LV/FS/mount esiste già
+#   - Rieseguibile senza side effect
+# =============================================================================
+
+- name: "storage | Preflight: verifica variabili"
+  ansible.builtin.include_tasks: preflight.yml
+  tags: [preflight, always]
+
+- name: "storage | Leggi UUID disco {{ item.vg }} da vSphere Custom Attributes"
+  ansible.builtin.include_tasks: detect_device.yml
+  loop: "{{ linux_storage_disks }}"
+  loop_control:
+    loop_var: _disk
+    label: "{{ _disk.vg }} → {{ _disk.mount }}"
+  tags: [detect]
+
+- name: "storage | Setup LVM + XFS per {{ item.vg }}"
+  ansible.builtin.include_tasks: setup_lvm.yml
+  loop: "{{ linux_storage_disks }}"
+  loop_control:
+    loop_var: _disk
+    label: "{{ _disk.vg }} → {{ _disk.mount }}"
+  tags: [lvm]
+  when: linux_storage_run_mode == 'apply'
+
+- name: "storage | Valida mount points"
+  ansible.builtin.include_tasks: validate.yml
+  tags: [validate]
+  when: linux_storage_run_mode == 'apply'

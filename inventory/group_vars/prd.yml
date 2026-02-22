@@ -1,0 +1,15 @@
+---
+# =============================================================================
+# inventory/group_vars/prd.yml — Override ambiente Produzione
+# =============================================================================
+
+vm_datacenter: "DC-Torino"
+vm_cluster:    "CL-Oracle-PRD"
+vm_folder:     "/DC-Torino/vm/Oracle/PRD"
+vm_datastore:  "DS-Oracle-PRD-01"
+vm_network:    "PG-Oracle-PRD"
+vm_gateway:    "10.20.10.1"
+
+# PRD: eagerzeroedthick obbligatorio — performance Oracle ottimali
+# Pre-alloca e azzera tutto lo spazio: nessun overhead I/O runtime
+vm_disk_type: "eagerzeroedthick"

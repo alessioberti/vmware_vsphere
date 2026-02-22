@@ -1,0 +1,35 @@
+---
+# =============================================================================
+# roles/linux_storage_extend/tasks/expand_vsphere.yml
+# =============================================================================
+# Espande il VMDK su vSphere alla nuova dimensione target.
+# Usa il label del disco per identificarlo — evita ambiguità di unit_number.
+# =============================================================================
+
+- name: "vsphere | Espandi disco {{ _vsphere_disk_to_extend.label }} a {{ linux_storage_extend_new_size_gb }} GB"
+  community.vmware.vmware_guest_disk:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    datacenter: "{{ vm_datacenter }}"
+    name: "{{ inventory_hostname }}"
+    disk:
+      - label: "{{ _vsphere_disk_to_extend.label }}"
+        size_gb: "{{ linux_storage_extend_new_size_gb }}"
+        state: present
+  delegate_to: localhost
+  register: _expand_result
+  retries: 3
+  delay: 10
+  until: _expand_result is succeeded
+
+- name: "vsphere | Verifica espansione completata"
+  ansible.builtin.assert:
+    that:
+      - not _expand_result.failed | default(false)
+    fail_msg: |
+      ERRORE: Espansione VMDK fallita su vSphere.
+      Verificare log vCenter per dettagli.
+      Disco: {{ _vsphere_disk_to_extend.label }}
+      Target: {{ linux_storage_extend_new_size_gb }} GB

@@ -1,0 +1,148 @@
+---
+# =============================================================================
+# roles/linux_storage/tasks/detect_device.yml
+# =============================================================================
+# Identifica il device Linux corrispondente al disco vSphere tramite UUID.
+#
+# FLOW:
+#   vSphere Custom Attr (disk_uuid_oracle) = "6000c29e-24e0-69a5..."
+#         ↓
+#   vmware_guest_info → legge il valore dell'attributo sulla VM
+#         ↓
+#   Normalizza UUID (rimuovi dash, uppercase, aggiungi prefisso "3")
+#         ↓
+#   ls /dev/disk/by-id/ → cerca ID_SERIAL corrispondente
+#         ↓
+#   Risolve symlink → /dev/sdb (o qualunque device sia in quel momento)
+#         ↓
+#   Salva in _storage_device_map[vg] per uso nei task successivi
+#
+# NOTA: ID_SERIAL in Linux = "3" + UUID_vSphere senza dash, uppercase
+# Esempio:
+#   vSphere UUID: 6000c29e-24e0-69a5-2c22-a0e4449dcc17
+#   ID_SERIAL:    36000C29E24E069A52C22A0E4449DCC17
+# =============================================================================
+
+# Leggi il Custom Attribute dalla VM in vSphere
+# (questo viene eseguito dal controller, non dalla VM target)
+- name: "detect | Leggi Custom Attribute {{ _disk.vsphere_attr }} dalla VM"
+  community.vmware.vmware_guest_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    datacenter: "{{ vm_datacenter }}"
+    name: "{{ inventory_hostname }}"
+  register: _vm_info
+  delegate_to: localhost
+
+- name: "detect | Estrai UUID vSphere per {{ _disk.vsphere_attr }}"
+  ansible.builtin.set_fact:
+    _vsphere_uuid_raw: >-
+      {{
+        _vm_info.instance.customvalues
+        | default({})
+        | dict2items
+        | selectattr('key', 'equalto', _disk.vsphere_attr)
+        | map(attribute='value')
+        | first
+        | default('')
+      }}
+
+- name: "detect | Fail se UUID non trovato per {{ _disk.vsphere_attr }}"
+  ansible.builtin.fail:
+    msg: |
+      ══════════════════════════════════════════════════════════════
+      ERRORE: Custom Attribute '{{ _disk.vsphere_attr }}' non trovato
+        VM: {{ inventory_hostname }}
+
+        Questo attributo viene scritto da linux_vm_create durante
+        il provisioning. Se la VM è stata creata manualmente o il
+        provisioning si è interrotto prima del task 'disks', questo
+        attributo sarà mancante.
+
+        AZIONE: Rieseguire linux_vm_create o impostare manualmente
+          il Custom Attribute su vCenter:
+          vCenter → {{ inventory_hostname }} → Edit → Custom Attributes
+          {{ _disk.vsphere_attr }} = <backing_uuid del disco>
+      ══════════════════════════════════════════════════════════════
+  when: _vsphere_uuid_raw | length == 0
+
+# Normalizza UUID nel formato che Linux usa in /dev/disk/by-id/
+# vSphere: 6000c29e-24e0-69a5-2c22-a0e4449dcc17
+# Linux:   36000C29E24E069A52C22A0E4449DCC17 (prefisso "3", no dash, upper)
+- name: "detect | Normalizza UUID vSphere → formato Linux ID_SERIAL"
+  ansible.builtin.set_fact:
+    _linux_serial: >-
+      3{{ _vsphere_uuid_raw | regex_replace('-', '') | upper }}
+
+- name: "detect | Cerca device in /dev/disk/by-id con serial {{ _linux_serial }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    # Cerca il link in by-id che corrisponde all'ID_SERIAL
+    # Formato atteso: /dev/disk/by-id/wwn-0x<serial> o scsi-<serial>
+    LINK=$(ls -la /dev/disk/by-id/ 2>/dev/null | \
+           grep -i "{{ _linux_serial }}" | \
+           grep -v part | \
+           awk '{print $NF}' | \
+           head -1)
+
+    if [ -z "$LINK" ]; then
+      # Fallback: usa udevadm per cercare per ID_SERIAL
+      for dev in /dev/sd* /dev/vd*; do
+        [ -b "$dev" ] || continue
+        SERIAL=$(udevadm info --query=property --name="$dev" 2>/dev/null | \
+                 grep "^ID_SERIAL=" | cut -d= -f2)
+        SERIAL_NORM=$(echo "$SERIAL" | sed 's/^3//' | tr -d '-' | tr '[:lower:]' '[:upper:]')
+        UUID_NORM=$(echo "{{ _vsphere_uuid_raw }}" | tr -d '-' | tr '[:lower:]' '[:upper:]')
+        if [ "$SERIAL_NORM" = "$UUID_NORM" ]; then
+          realpath "$dev"
+          exit 0
+        fi
+      done
+      echo ""
+      exit 1
+    fi
+
+    # Risolvi il symlink al device reale
+    realpath "/dev/disk/by-id/../$LINK" 2>/dev/null || \
+    readlink -f "/dev/disk/by-id/$(basename $LINK)"
+  args:
+    executable: /bin/bash
+  register: _device_path
+  changed_when: false
+  become: true
+
+- name: "detect | Fail se device non trovato per {{ _disk.vg }}"
+  ansible.builtin.fail:
+    msg: |
+      ══════════════════════════════════════════════════════════════
+      ERRORE: Device Linux non trovato per UUID {{ _vsphere_uuid_raw }}
+        VG atteso: {{ _disk.vg }}
+        Serial cercato: {{ _linux_serial }}
+
+        Verificare:
+          1. disk.EnableUUID=TRUE sulla VM (non solo sul template)
+          2. VMware Tools in esecuzione: systemctl status vmtoolsd
+          3. udevadm settle dopo boot: udevadm settle --timeout=30
+          4. ls /dev/disk/by-id/ — cerca il serial {{ _linux_serial }}
+
+        Debug manuale:
+          udevadm info --query=property --name=/dev/sdb | grep ID_SERIAL
+      ══════════════════════════════════════════════════════════════
+  when: _device_path.stdout | trim | length == 0
+
+# Accumula il mapping vg → device in un fact globale
+# Usato dai task successivi (setup_lvm.yml)
+- name: "detect | Registra mapping {{ _disk.vg }} → {{ _device_path.stdout | trim }}"
+  ansible.builtin.set_fact:
+    _storage_device_map: >-
+      {{
+        _storage_device_map | default({}) | combine({
+          _disk.vg: _device_path.stdout | trim
+        })
+      }}
+
+- name: "detect | Log mapping confermato"
+  ansible.builtin.debug:
+    msg: "{{ _disk.vg }} → {{ _device_path.stdout | trim }} (UUID: {{ _vsphere_uuid_raw }})"

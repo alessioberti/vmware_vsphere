@@ -1,0 +1,25 @@
+---
+# roles/linux_storage/tasks/preflight.yml
+- name: "storage preflight | lvm2 installato"
+  ansible.builtin.package:
+    name: [lvm2, xfsprogs, cloud-utils-growpart]
+    state: present
+  become: true
+
+- name: "storage preflight | linux_storage_disks non vuota"
+  ansible.builtin.assert:
+    that:
+      - linux_storage_disks | length > 0
+    fail_msg: "ERRORE: linux_storage_disks non configurata."
+
+- name: "storage preflight | struttura ogni entry"
+  ansible.builtin.assert:
+    that:
+      - item.vsphere_attr is defined
+      - item.vg is defined
+      - item.lv is defined
+      - item.mount is defined
+    fail_msg: "ERRORE: entry malformata: {{ item }}"
+  loop: "{{ linux_storage_disks }}"
+  loop_control:
+    label: "{{ item.vg | default('?') }}"

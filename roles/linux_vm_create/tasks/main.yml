@@ -1,0 +1,67 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/main.yml
+# =============================================================================
+# Orchestratore: include task file in sequenza con fail-fast.
+# =============================================================================
+
+- name: "vm_create | Preflight valore variabili"
+  ansible.builtin.include_tasks: preflight.yml
+  tags: [preflight, always]
+
+- name: "vm_create | Preflight NetBox + DNS + vSphere"
+  ansible.builtin.include_tasks: preflight_vm.yml
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    loop_var: _vm
+    label: "{{ _vm.name }}"
+  tags: [preflight]
+
+- name: "vm_create | Clone VM da template (poweredoff)"
+  ansible.builtin.include_tasks: clone.yml
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    loop_var: _vm
+    label: "{{ _vm.name }}"
+  tags: [clone]
+  when: linux_vm_create_run_mode == 'apply'
+
+- name: "vm_create | Aggiungi dischi dati e registra UUID"
+  ansible.builtin.include_tasks: disks.yml
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    loop_var: _vm
+    label: "{{ _vm.name }}"
+  tags: [disks]
+  when: linux_vm_create_run_mode == 'apply'
+
+- name: "vm_create | Power on + attesa SSH"
+  ansible.builtin.include_tasks: poweron.yml
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    loop_var: _vm
+    label: "{{ _vm.name }}"
+  tags: [poweron]
+  when: linux_vm_create_run_mode == 'apply'
+
+- name: "vm_create | Tag vSphere"
+  ansible.builtin.include_tasks: tags.yml
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    loop_var: _vm
+    label: "{{ _vm.name }}"
+  tags: [tags]
+  when: linux_vm_create_run_mode == 'apply'
+
+- name: "vm_create | Aggiorna NetBox status → active"
+  ansible.builtin.include_tasks: netbox.yml
+  loop: "{{ linux_vm_create_vms }}"
+  loop_control:
+    loop_var: _vm
+    label: "{{ _vm.name }}"
+  tags: [netbox]
+  when: linux_vm_create_run_mode == 'apply'
+
+- name: "vm_create | Summary"
+  ansible.builtin.include_tasks: summary.yml
+  tags: [summary, always]

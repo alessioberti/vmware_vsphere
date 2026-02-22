@@ -1,0 +1,145 @@
+---
+# =============================================================================
+# roles/linux_storage_extend/tasks/detect.yml
+# =============================================================================
+# Identifica:
+#   - device Linux (es: /dev/sdb) che ospita il mount point target
+#   - PV → VG → LV associati
+#   - backing_uuid vSphere per espandere il VMDK corretto
+# =============================================================================
+
+# Trova il device che monta il target
+- name: "detect | Trova device sorgente per {{ linux_storage_extend_target_mount }}"
+  ansible.builtin.command:
+    cmd: "findmnt -n -o SOURCE --target {{ linux_storage_extend_target_mount }}"
+  register: _lv_path
+  changed_when: false
+  failed_when: _lv_path.rc != 0
+  become: true
+
+- name: "detect | Set LV device path"
+  ansible.builtin.set_fact:
+    _extend_lv_path: "{{ _lv_path.stdout | trim }}"
+
+# Verifica che sia LVM (deve esserlo — non supportiamo raw partition extend)
+- name: "detect | Verifica device è LVM"
+  ansible.builtin.command:
+    cmd: "lsblk -no TYPE {{ _extend_lv_path }}"
+  register: _dev_type
+  changed_when: false
+  become: true
+
+- name: "detect | Assert device è LVM"
+  ansible.builtin.assert:
+    that:
+      - "'lvm' in _dev_type.stdout"
+    fail_msg: |
+      ERRORE: {{ _extend_lv_path }} non è un LVM device.
+      Questo role supporta solo extend su LVM.
+
+# Trova il PV (block device fisico) che supporta questo LV
+- name: "detect | Trova PV che supporta {{ _extend_lv_path }}"
+  ansible.builtin.command:
+    cmd: "lvs --noheadings -o devices {{ _extend_lv_path }}"
+  register: _lv_devices
+  changed_when: false
+  become: true
+
+- name: "detect | Estrai PV block device"
+  ansible.builtin.set_fact:
+    _pv_device: >-
+      {{ _lv_devices.stdout.split(',')[0].split('(')[0] | trim }}
+
+# Estrai VG e LV name dal path
+- name: "detect | Estrai VG e LV"
+  ansible.builtin.shell: |
+    set -o pipefail
+    VG=$(lvs --noheadings -o vg_name {{ _extend_lv_path }} | tr -d ' ')
+    LV=$(lvs --noheadings -o lv_name {{ _extend_lv_path }} | tr -d ' ')
+    echo "${VG}|${LV}"
+  args:
+    executable: /bin/bash
+  register: _vg_lv
+  changed_when: false
+  become: true
+
+- name: "detect | Set VG e LV facts"
+  ansible.builtin.set_fact:
+    _extend_vg: "{{ _vg_lv.stdout.split('|')[0] }}"
+    _extend_lv: "{{ _vg_lv.stdout.split('|')[1] }}"
+
+# Leggi ID_SERIAL del PV per trovare il backing_uuid vSphere
+- name: "detect | Leggi ID_SERIAL del PV {{ _pv_device }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    # Rimuovi numero partizione se presente (es: /dev/sdb1 → /dev/sdb)
+    BASE_DEV=$(echo "{{ _pv_device }}" | sed 's/[0-9]*$//')
+    udevadm info --query=property --name="$BASE_DEV" 2>/dev/null | \
+      grep "^ID_SERIAL=" | cut -d= -f2
+  args:
+    executable: /bin/bash
+  register: _id_serial
+  changed_when: false
+  become: true
+
+- name: "detect | Fail se ID_SERIAL non leggibile"
+  ansible.builtin.fail:
+    msg: |
+      ERRORE: Impossibile leggere ID_SERIAL per {{ _pv_device }}.
+      Verificare disk.EnableUUID=TRUE sulla VM e VMware Tools attivi.
+      Debug: udevadm info --query=property --name={{ _pv_device }}
+  when: _id_serial.stdout | trim | length == 0
+
+# Normalizza ID_SERIAL → backing_uuid vSphere
+# Linux ID_SERIAL: 36000C29E24E069A52C22A0E4449DCC17
+# vSphere UUID:    6000c29e-24e0-69a5-2c22-a0e4449dcc17
+- name: "detect | Normalizza ID_SERIAL → formato UUID vSphere"
+  ansible.builtin.set_fact:
+    _vsphere_backing_uuid_norm: >-
+      {{
+        _id_serial.stdout | trim
+        | regex_replace('^3', '')
+        | lower
+        | regex_replace('(.{8})(.{4})(.{4})(.{4})(.{12})', '\1-\2-\3-\4-\5')
+      }}
+
+- name: "detect | Cerca disco vSphere con backing_uuid {{ _vsphere_backing_uuid_norm }}"
+  community.vmware.vmware_guest_disk_info:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    datacenter: "{{ vm_datacenter }}"
+    name: "{{ inventory_hostname }}"
+  register: _vsphere_disks
+  delegate_to: localhost
+
+- name: "detect | Identifica disco vSphere da estendere"
+  ansible.builtin.set_fact:
+    _vsphere_disk_to_extend: >-
+      {{
+        _vsphere_disks.guest_disk_info.values()
+        | selectattr('backing_uuid', 'defined')
+        | selectattr('backing_uuid', 'equalto', _vsphere_backing_uuid_norm)
+        | list | first | default(none)
+      }}
+
+- name: "detect | Fail se disco vSphere non trovato"
+  ansible.builtin.fail:
+    msg: |
+      ERRORE: Disco vSphere con UUID {{ _vsphere_backing_uuid_norm }} non trovato.
+      Verificare la correlazione UUID Linux ↔ vSphere.
+  when: _vsphere_disk_to_extend is none
+
+- name: "detect | Log riepilogo"
+  ansible.builtin.debug:
+    msg: |
+      Extend target identificato:
+        Mount:        {{ linux_storage_extend_target_mount }}
+        LV:           {{ _extend_lv_path }}
+        VG/LV:        {{ _extend_vg }}/{{ _extend_lv }}
+        PV device:    {{ _pv_device }}
+        vSphere UUID: {{ _vsphere_backing_uuid_norm }}
+        vSphere disk: label={{ _vsphere_disk_to_extend.label | default('?') }}
+                      size={{ _vsphere_disk_to_extend.capacity_in_kb | default(0) | int // 1024 // 1024 }} GB
+        Target size:  {{ linux_storage_extend_new_size_gb }} GB

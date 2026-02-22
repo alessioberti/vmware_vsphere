@@ -1,0 +1,54 @@
+---
+# =============================================================================
+# roles/linux_storage_extend/tasks/preflight.yml
+# =============================================================================
+- name: "extend preflight | Variabili obbligatorie"
+  ansible.builtin.assert:
+    that:
+      - linux_storage_extend_change_number | regex_search('^(CHG|RITM|INC)[0-9]{7,10}$')
+      - linux_storage_extend_target_mount | length > 0
+      - linux_storage_extend_new_size_gb | int > 0
+    fail_msg: |
+      ERRORE: variabili obbligatorie mancanti.
+        change_number:  {{ linux_storage_extend_change_number }}
+        target_mount:   {{ linux_storage_extend_target_mount }}
+        new_size_gb:    {{ linux_storage_extend_new_size_gb }}
+
+- name: "extend preflight | mount point esiste e è montato"
+  ansible.builtin.shell: |
+    mountpoint -q {{ linux_storage_extend_target_mount }} && echo "ok" || echo "fail"
+  register: _mp
+  changed_when: false
+  become: true
+
+- name: "extend preflight | assert mount point attivo"
+  ansible.builtin.assert:
+    that:
+      - _mp.stdout == 'ok'
+    fail_msg: |
+      ERRORE: {{ linux_storage_extend_target_mount }} non è un mount point attivo.
+      Verificare con: mountpoint {{ linux_storage_extend_target_mount }}
+
+- name: "extend preflight | dimensione attuale vs target"
+  ansible.builtin.shell: |
+    df -BG --output=size {{ linux_storage_extend_target_mount }} | tail -1 | tr -d 'G '
+  register: _current_size
+  changed_when: false
+  become: true
+
+- name: "extend preflight | log dimensioni"
+  ansible.builtin.debug:
+    msg: |
+      Mount: {{ linux_storage_extend_target_mount }}
+      Dimensione attuale: {{ _current_size.stdout | trim }} GB
+      Dimensione target:  {{ linux_storage_extend_new_size_gb }} GB
+      Change: {{ linux_storage_extend_change_number }}
+
+- name: "extend preflight | assert target > attuale"
+  ansible.builtin.assert:
+    that:
+      - linux_storage_extend_new_size_gb | int > _current_size.stdout | trim | int
+    fail_msg: |
+      ERRORE: new_size_gb ({{ linux_storage_extend_new_size_gb }}) deve essere
+      maggiore della dimensione attuale ({{ _current_size.stdout | trim }} GB).
+      Non è possibile ridurre un filesystem XFS.

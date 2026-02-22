@@ -1,0 +1,31 @@
+---
+# =============================================================================
+# roles/linux_storage/defaults/main.yml
+# =============================================================================
+
+linux_storage_run_mode: "check"    # check | apply
+
+# Configurazione dischi da provisioning.
+# Popolata automaticamente da linux_vm_create via Custom Attributes vSphere
+# oppure definita manualmente per provisioning su bare metal.
+#
+# Formato:
+#   linux_storage_disks:
+#     - vsphere_attr: "disk_uuid_oracle"   # Custom Attr vSphere con backing_uuid
+#       vg: "vg_oracle"                    # Nome Volume Group LVM
+#       lv: "oracle"                       # Nome Logical Volume
+#       mount: "/oracle"                   # Mount point
+#       size: "100%FREE"                   # Dimensione LV (100%FREE o es. 95%VG)
+#       fsopts: "defaults"                 # Opzioni fstab
+linux_storage_disks: []
+
+# Filesystem type (xfs è il default Oracle Linux 9 e raccomandato Oracle)
+linux_storage_fstype: "xfs"
+
+# xfs mkfs options — ottimizzate per Oracle
+# -b size=4096: block size 4KB (standard Oracle)
+# -d agcount=8: allocation groups per I/O parallelo
+linux_storage_xfs_mkfs_opts: "-b size=4096 -d agcount=8"
+
+# Timeout attesa udev dopo rescan SCSI (secondi)
+linux_storage_udev_settle_timeout: 10

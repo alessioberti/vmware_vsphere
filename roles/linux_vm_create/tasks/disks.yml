@@ -1,0 +1,177 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/disks.yml
+# =============================================================================
+# Aggiunge dischi dati alla VM clonata e registra il backing_uuid di ciascuno
+# come Custom Attribute vSphere sulla VM.
+#
+# PERCHÉ UUID e non /dev/sdX:
+#   L'ordine di assegnazione sdb/sdc/sdd da parte del kernel Linux
+#   dipende dall'ordine di discovery durante il boot e NON è garantito.
+#   Una VM che si riavvia con dischi aggiuntivi può ricevere device name
+#   diversi. Usare il backing_uuid vSphere come chiave di correlazione
+#   garantisce che linux_storage trovi sempre il disco corretto
+#   indipendentemente dal nome device assegnato.
+#
+# FLOW per ogni disco:
+#   1. Aggiungi disco SCSI alla VM (10GB, SCSI controller 1)
+#   2. Leggi backing_uuid dal disco appena aggiunto via vmware_guest_disk_info
+#   3. Scrivi uuid come Custom Attribute vSphere sulla VM
+#      (es: disk_uuid_oracle = "6000c29e-...")
+#   4. linux_storage leggerà questi attributi e userà udevadm per trovare
+#      il device Linux corrispondente
+# =============================================================================
+
+- name: "Disks | Recupera profilo dischi per {{ _vm.name }} (role={{ _vm.role }})"
+  ansible.builtin.set_fact:
+    _disk_profile: "{{ linux_vm_create_disk_profiles[_vm.role] }}"
+
+- name: "Disks | Skip — nessun disco aggiuntivo per role {{ _vm.role }}"
+  ansible.builtin.debug:
+    msg: "{{ _vm.name }} [{{ _vm.role }}]: nessun disco dati da aggiungere."
+  when: _disk_profile.disks | length == 0
+
+- name: "Disks | Aggiungi dischi a {{ _vm.name }}"
+  when: _disk_profile.disks | length > 0
+  block:
+
+    # Costruisci la lista dischi da passare a vmware_guest_disk.
+    # Tutti i dischi vengono creati a vm_disk_initial_gb (default 10GB).
+    # Lo scopo è solo 'assegnare' i VMDK alla VM — il sizing reale
+    # viene fatto da linux_storage_extend dopo il primo boot.
+    - name: "Disks | Prepara lista dischi per {{ _vm.name }}"
+      ansible.builtin.set_fact:
+        _disks_to_add: >-
+          {{
+            _disk_profile.disks | enumerate | map('list') | map(
+              'community.general.dict_kv',
+              ['unit_number_idx', 'disk']
+            ) | list
+          }}
+
+    # Approccio iterativo: aggiungiamo un disco alla volta per poter
+    # leggere il backing_uuid dopo ogni aggiunta.
+    # Se aggiungiamo tutti insieme, vmware_guest_disk_info non ci dice
+    # quale UUID corrisponde a quale unit_number con certezza.
+    - name: "Disks | Aggiungi disco {{ item.label }} a {{ _vm.name }}"
+      community.vmware.vmware_guest_disk:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ validate_certs_vcenter }}"
+        datacenter: "{{ vm_datacenter }}"
+        name: "{{ _vm.name }}"
+        disk:
+          - size_gb: "{{ vm_disk_initial_gb }}"
+            type: "{{ vm_disk_type }}"
+            datastore: "{{ vm_datastore }}"
+            scsi_controller: "{{ linux_vm_create_data_scsi_controller }}"
+            unit_number: "{{ idx }}"
+            disk_mode: persistent
+            label: "{{ item.label }}-{{ _vm.name }}"
+        state: present
+      delegate_to: localhost
+      loop: "{{ _disk_profile.disks }}"
+      loop_control:
+        index_var: idx
+        label: "{{ item.label }} (SCSI {{ linux_vm_create_data_scsi_controller }}:{{ idx }})"
+
+    # Leggi info di tutti i dischi dalla VM per estrarre i backing_uuid
+    - name: "Disks | Leggi disk info da vSphere per {{ _vm.name }}"
+      community.vmware.vmware_guest_disk_info:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ validate_certs_vcenter }}"
+        datacenter: "{{ vm_datacenter }}"
+        name: "{{ _vm.name }}"
+      register: _disk_info
+      delegate_to: localhost
+
+    # Correlazione: trova il backing_uuid per ogni disco basandosi su
+    # controller_bus_number + unit_number (questo è deterministico lato vSphere)
+    - name: "Disks | Estrai backing_uuid per ogni disco dati"
+      ansible.builtin.set_fact:
+        _disk_uuids: >-
+          {{
+            _disk_uuids | default({}) | combine({
+              item.attr: (
+                _disk_info.guest_disk_info.values()
+                | selectattr('controller_bus_number', 'equalto',
+                             linux_vm_create_data_scsi_controller)
+                | selectattr('unit_number', 'equalto', idx)
+                | map(attribute='backing_uuid')
+                | first
+                | default('')
+              )
+            })
+          }}
+      loop: "{{ _disk_profile.disks }}"
+      loop_control:
+        index_var: idx
+        label: "{{ item.label }} → attr={{ item.attr }}"
+
+    - name: "Disks | Verifica UUID estratti per {{ _vm.name }}"
+      ansible.builtin.assert:
+        that:
+          - item.value | length > 0
+        fail_msg: |
+          ══════════════════════════════════════════════════════════════
+          ERRORE: backing_uuid non trovato per disco {{ item.key }}
+            VM: {{ _vm.name }}
+            Controller: SCSI {{ linux_vm_create_data_scsi_controller }}
+
+            Verificare che il disco sia stato aggiunto correttamente
+            e che vmware_guest_disk_info riporti il backing_uuid.
+            Necessario disk.EnableUUID=TRUE sul template.
+          ══════════════════════════════════════════════════════════════
+      loop: "{{ _disk_uuids | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    # Crea i Custom Attributes vSphere se non esistono ancora a livello globale
+    - name: "Disks | Assicura esistenza Custom Attributes vSphere"
+      community.vmware.vmware_custom_attribute:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ validate_certs_vcenter }}"
+        attribute_name: "{{ item.attr }}"
+        object_type: VirtualMachine
+        state: present
+      delegate_to: localhost
+      loop: "{{ _disk_profile.disks }}"
+      loop_control:
+        label: "{{ item.attr }}"
+      # Se già esiste non è un errore
+      failed_when: false
+
+    # Scrivi il backing_uuid come Custom Attribute sulla VM.
+    # Questi attributi saranno letti da linux_storage per identificare
+    # i device Linux senza usare /dev/sdX.
+    - name: "Disks | Scrivi backing_uuid come Custom Attribute su {{ _vm.name }}"
+      community.vmware.vmware_guest_custom_attributes:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vcenter_username }}"
+        password: "{{ vcenter_password }}"
+        validate_certs: "{{ validate_certs_vcenter }}"
+        datacenter: "{{ vm_datacenter }}"
+        name: "{{ _vm.name }}"
+        attributes:
+          - name: "{{ item.key }}"
+            value: "{{ item.value }}"
+        state: present
+      delegate_to: localhost
+      loop: "{{ _disk_uuids | dict2items }}"
+      loop_control:
+        label: "{{ item.key }} = {{ item.value }}"
+
+    - name: "Disks | Log UUID registrati per {{ _vm.name }}"
+      ansible.builtin.debug:
+        msg: |
+          Dischi aggiunti e UUID registrati per {{ _vm.name }}:
+          {% for attr, uuid in _disk_uuids.items() %}
+            {{ attr }} = {{ uuid }}
+          {% endfor %}
+          Questi UUID verranno usati da linux_storage per identificare
+          i device Linux indipendentemente da sdb/sdc/sdd.

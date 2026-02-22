@@ -1,0 +1,14 @@
+---
+# =============================================================================
+# inventory/group_vars/npv.yml — Override ambiente Non-Produzione
+# =============================================================================
+
+vm_datacenter: "DC-Torino"
+vm_cluster:    "CL-Oracle-NPV"
+vm_folder:     "/DC-Torino/vm/Oracle/NPV"
+vm_datastore:  "DS-Oracle-NPV-01"
+vm_network:    "PG-Oracle-NPV"
+vm_gateway:    "10.10.10.1"
+
+# NPV: thin provisioning accettabile per risparmiare storage
+vm_disk_type: "thin"

@@ -1,0 +1,23 @@
+---
+# =============================================================================
+# roles/linux_vm_create/tasks/tags.yml
+# =============================================================================
+# Applica tag vSphere obbligatori per Constructed Inventory AWX.
+# Senza questi tag la VM non comparirà nell'inventory dinamico
+# e i playbook successivi non potranno targetarla.
+# =============================================================================
+
+- name: "Tag | Applica tag vSphere a {{ _vm.name }}"
+  community.vmware.vmware_tag_manager:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vcenter_username }}"
+    password: "{{ vcenter_password }}"
+    validate_certs: "{{ validate_certs_vcenter }}"
+    tag_names:
+      - "role:{{ _vm.role }}"
+      - "Ambiente:{{ linux_vm_create_ambiente }}"
+      - "Monitoraggio:Zabbix"
+    object_name: "{{ _vm.name }}"
+    object_type: VirtualMachine
+    state: add
+  delegate_to: localhost

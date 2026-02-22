@@ -1,0 +1,139 @@
+---
+# =============================================================================
+# roles/linux_storage/tasks/setup_lvm.yml
+# =============================================================================
+# Crea PV → VG → LV → XFS → mount → fstab.
+# Idempotente: ogni step verifica esistenza prima di agire.
+# Usa _storage_device_map[_disk.vg] risolto da detect_device.yml.
+# =============================================================================
+
+- name: "lvm | Recupera device per {{ _disk.vg }}"
+  ansible.builtin.set_fact:
+    _block_device: "{{ _storage_device_map[_disk.vg] }}"
+
+- name: "lvm | Rescan SCSI bus + udevadm settle"
+  block:
+    - name: "lvm | Rescan SCSI host"
+      ansible.builtin.shell: |
+        for host in /sys/class/scsi_host/host*; do
+          echo "- - -" > "$host/scan"
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: "lvm | udevadm settle (attendi device stabili)"
+      ansible.builtin.command:
+        cmd: "udevadm settle --timeout={{ linux_storage_udev_settle_timeout }}"
+      changed_when: false
+  become: true
+  # Solo al primo disco — evita rescan multipli
+  run_once: true
+
+- name: "lvm | Verifica device {{ _block_device }} è un block device"
+  ansible.builtin.stat:
+    path: "{{ _block_device }}"
+  register: _dev_stat
+  become: true
+
+- name: "lvm | Assert device esiste e è block device"
+  ansible.builtin.assert:
+    that:
+      - _dev_stat.stat.exists
+      - _dev_stat.stat.isblk
+    fail_msg: |
+      ERRORE: {{ _block_device }} non è un block device.
+      Verificare UUID correlation in detect_device.yml.
+
+# --- Physical Volume ---
+- name: "lvm | Raccogli fatti LVM correnti"
+  ansible.builtin.setup:
+    filter: ansible_lvm
+  become: true
+
+- name: "lvm | Crea Physical Volume su {{ _block_device }}"
+  community.general.lvg:
+    vg: "{{ _disk.vg }}"
+    pvs: "{{ _block_device }}"
+    state: present
+  become: true
+  when: >-
+    ansible_lvm.vgs is not defined or
+    _disk.vg not in ansible_lvm.vgs
+
+- name: "lvm | Crea Logical Volume {{ _disk.lv }} in {{ _disk.vg }}"
+  community.general.lvol:
+    vg: "{{ _disk.vg }}"
+    lv: "{{ _disk.lv }}"
+    size: "{{ _disk.size | default('100%FREE') }}"
+    state: present
+  become: true
+  when: >-
+    ansible_lvm.lvs is not defined or
+    _disk.lv not in ansible_lvm.lvs
+
+# --- Filesystem XFS ---
+# Verifica se il device ha già un filesystem prima di formattare
+# Questo protegge da formattazioni accidentali su LV non vuoti
+- name: "lvm | Verifica filesystem esistente su /dev/{{ _disk.vg }}/{{ _disk.lv }}"
+  ansible.builtin.command:
+    cmd: "blkid -s TYPE -o value /dev/{{ _disk.vg }}/{{ _disk.lv }}"
+  register: _existing_fs
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: "lvm | Crea filesystem XFS su {{ _disk.vg }}/{{ _disk.lv }}"
+  ansible.builtin.command:
+    cmd: >-
+      mkfs.xfs {{ linux_storage_xfs_mkfs_opts }}
+      /dev/{{ _disk.vg }}/{{ _disk.lv }}
+  become: true
+  when: _existing_fs.stdout | trim | length == 0
+  register: _mkfs_result
+  changed_when: _mkfs_result.rc == 0
+
+- name: "lvm | Verifica filesystem è XFS (non altro tipo)"
+  ansible.builtin.assert:
+    that:
+      - _existing_fs.stdout | trim == '' or
+        _existing_fs.stdout | trim == 'xfs'
+    fail_msg: |
+      ══════════════════════════════════════════════════════════════
+      ERRORE: /dev/{{ _disk.vg }}/{{ _disk.lv }} ha già un filesystem
+      di tipo '{{ _existing_fs.stdout | trim }}' (atteso: xfs o vuoto).
+      Non procedo per evitare perdita di dati.
+      ══════════════════════════════════════════════════════════════
+
+# --- Mount Point ---
+- name: "lvm | Crea directory mount point {{ _disk.mount }}"
+  ansible.builtin.file:
+    path: "{{ _disk.mount }}"
+    state: directory
+    mode: '0755'
+    owner: root
+    group: root
+  become: true
+
+- name: "lvm | Monta {{ _disk.vg }}/{{ _disk.lv }} su {{ _disk.mount }}"
+  ansible.posix.mount:
+    path: "{{ _disk.mount }}"
+    src: "/dev/{{ _disk.vg }}/{{ _disk.lv }}"
+    fstype: "{{ linux_storage_fstype }}"
+    opts: "{{ _disk.fsopts | default('defaults,noatime,nodiratime') }}"
+    state: mounted
+  become: true
+
+- name: "lvm | Verifica mount point attivo"
+  ansible.builtin.shell: |
+    mountpoint -q {{ _disk.mount }} && echo "mounted" || echo "not mounted"
+  register: _mount_check
+  changed_when: false
+  become: true
+
+- name: "lvm | Assert mount point attivo"
+  ansible.builtin.assert:
+    that:
+      - _mount_check.stdout == 'mounted'
+    fail_msg: "ERRORE: {{ _disk.mount }} non è montato dopo la configurazione."
+    success_msg: "Mount ✓ {{ _disk.mount }} attivo"

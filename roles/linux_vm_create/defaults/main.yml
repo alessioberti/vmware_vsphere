@@ -1,0 +1,51 @@
+---
+# =============================================================================
+# roles/linux_vm_create/defaults/main.yml
+# =============================================================================
+
+# --- Identificativi operazione ---
+linux_vm_create_change_number: ""      # obbligatorio — CHG/RITM/INC + cifre
+linux_vm_create_ambiente: ""           # obbligatorio — NPV | PRD
+linux_vm_create_run_mode: "check"      # check | apply
+
+# --- Lista VM da creare ---
+# Formato:
+#   linux_vm_create_vms:
+#     - name: inf01-npv-cdb
+#       ip: 10.10.10.50
+#       role: cdb              # cdb | ords | generic
+#       # disk_profile: oracle_cdb  ← opzionale, override sizing
+linux_vm_create_vms: []
+
+# --- Profili disco per role ---
+# Ogni profilo definisce quanti dischi aggiuntivi creare e a che mount
+# I dischi vengono creati a vm_disk_initial_gb e poi estesi da linux_storage_extend
+linux_vm_create_disk_profiles:
+  cdb:
+    disks:
+      - label: "oracle"          # /oracle — Oracle Home binari
+        mount_hint: "/oracle"
+        attr: "disk_uuid_oracle"
+        target_gb: "{{ vm_disk_oracle_gb }}"
+      - label: "data"            # /oradata/DATA
+        mount_hint: "/oradata/DATA"
+        attr: "disk_uuid_data"
+        target_gb: "{{ vm_disk_data_gb }}"
+      - label: "reco"            # /oradata/RECO
+        mount_hint: "/oradata/RECO"
+        attr: "disk_uuid_reco"
+        target_gb: "{{ vm_disk_reco_gb }}"
+  ords:
+    disks: []                    # solo disco OS — no dischi aggiuntivi
+  generic:
+    disks: []                    # personalizzabile per altri applicativi
+
+# --- Controller SCSI per dischi dati ---
+# SCSI 0 = OS disk del template (non toccare)
+# SCSI 1 = dischi dati applicativi
+linux_vm_create_data_scsi_controller: 1
+
+# --- Timeouts ---
+linux_vm_create_ip_wait_timeout: 300   # secondi attesa IP post-boot
+linux_vm_create_ssh_wait_timeout: 300  # secondi attesa SSH
+linux_vm_create_ssh_wait_delay: 30     # delay prima del primo tentativo SSH

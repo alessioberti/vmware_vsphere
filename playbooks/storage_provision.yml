@@ -1,0 +1,56 @@
+---
+# =============================================================================
+# playbooks/storage_provision.yml
+# =============================================================================
+# Setup LVM + XFS sulle VM create da vm_create.yml.
+# Usa UUID correlation — nessun riferimento a /dev/sdX.
+#
+# AWX Survey:
+#   change_number    CHG/RITM/INC + cifre
+#   run_mode         check | apply
+#   vm_role          cdb | ords | generic (determina il profilo dischi)
+#
+# INVENTORY: target le VM appena create (tag role:cdb oppure role:ords)
+# =============================================================================
+
+- name: "Storage Provision | LVM + XFS setup via UUID correlation"
+  hosts: "all"
+  gather_facts: true
+  become: true
+  any_errors_fatal: true
+
+  vars:
+    # Profili storage per role — coerenti con linux_vm_create disk_profiles
+    _storage_profiles:
+      cdb:
+        - vsphere_attr: "disk_uuid_oracle"
+          vg: "vg_oracle"
+          lv: "oracle"
+          mount: "/oracle"
+          size: "100%FREE"
+          fsopts: "defaults"
+        - vsphere_attr: "disk_uuid_data"
+          vg: "vg_oradata"
+          lv: "data"
+          mount: "/oradata/DATA"
+          size: "100%FREE"
+          fsopts: "defaults,noatime,nodiratime"
+        - vsphere_attr: "disk_uuid_reco"
+          vg: "vg_orareco"
+          lv: "reco"
+          mount: "/oradata/RECO"
+          size: "100%FREE"
+          fsopts: "defaults,noatime,nodiratime"
+      ords:
+        []    # ORDS: solo disco OS, nessun disco dati aggiuntivo
+      generic:
+        []    # Personalizzare per applicativo specifico
+
+  roles:
+    - role: linux_storage
+      vars:
+        linux_storage_run_mode: "{{ run_mode | default('check') }}"
+        linux_storage_disks: >-
+          {{
+            _storage_profiles[vm_role | default('generic')]
+          }}

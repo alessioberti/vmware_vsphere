@@ -1,0 +1,11 @@
+.ansible/
+CLAUDE.md
+CLAUDE-*
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo
+# Oracle CSS reference documents
+DB601_refresh.pdf
+DB601_refresh.txt
